@@ -17,7 +17,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
+
+private val SHORT_DATE = DateStampFormat.withZone(ZoneId.systemDefault())
 
 sealed class Screen {
     data object Conversations : Screen()
@@ -47,7 +50,7 @@ data class ThreadRow(
     val hasMedia: Boolean,
 )
 
-data class ContactRow(val number: String, val name: String, val kind: String)
+data class ContactRow(val number: String, val name: String)
 
 data class AttachmentUi(
     val message: Message,
@@ -62,6 +65,7 @@ data class UiState(
     val threads: List<ThreadRow> = emptyList(),
     val contactRows: List<ContactRow> = emptyList(),
     val threadMessages: List<Message> = emptyList(),
+    val threadScrollRequest: Long = 0,
     val currentNumber: String = "",
     val currentName: String = "",
     val query: String = "",
@@ -76,7 +80,6 @@ data class UiState(
     val attachment: AttachmentUi? = null,
     val openPath: String? = null,
     val notice: String = "",
-    val busy: Boolean = false,
     val messageCount: Int = 0,
     val contactCount: Int = 0,
     val hasAccounts: Boolean = false,
@@ -85,8 +88,77 @@ data class UiState(
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = Repository(application)
     private var contacts: Map<String, Contact> = emptyMap()
+    private data class Derived(
+        val latest: Map<String, Message>,
+        val byConversation: Map<String, List<Message>>,
+        val byKey: Map<String, Message>,
+    )
+
+    private var derivedRevision = -1L
+    private var derivedCache: Derived? = null
+    private var contactRowsFor: Map<String, Contact>? = null
+    private var contactRowsCache: List<ContactRow> = emptyList()
+
+    /** One pass over the store's cached snapshot, reused until it changes. */
+    private fun derived(): Derived {
+        val revision = repo.revision
+        derivedCache?.let { if (derivedRevision == revision) return it }
+        val records = repo.messages()
+        val byConversation = HashMap<String, MutableList<Message>>()
+        val byKey = HashMap<String, Message>(records.size)
+        for (message in records) {
+            byConversation.getOrPut(message.conversationKey) { mutableListOf() }.add(message)
+            byKey[message.key] = message
+        }
+        // Sort each thread once per store revision instead of on every publish.
+        for (messages in byConversation.values) messages.sortWith(ThreadOrder)
+        val result = Derived(latestByConversation(records), byConversation, byKey)
+        derivedRevision = revision
+        derivedCache = result
+        return result
+    }
+
+    private fun contactRows(): List<ContactRow> {
+        val source = contacts
+        if (contactRowsFor === source) return contactRowsCache
+        val rows = source.map { (number, contact) -> ContactRow(number, contact.name) }
+            .sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.number }))
+        contactRowsFor = source
+        contactRowsCache = rows
+        return rows
+    }
+
+    private class ContactIndex(val byTail: Map<String, Contact>, val ambiguous: Set<String>)
+
+    private var contactIndexFor: Map<String, Contact>? = null
+    private var contactIndexCache: ContactIndex? = null
+
+    /** Last-ten-digit index so a name lookup is O(1) rather than a scan. */
+    private fun contactIndex(): ContactIndex {
+        val source = contacts
+        contactIndexCache?.let { if (contactIndexFor === source) return it }
+        val byTail = HashMap<String, Contact>()
+        val ambiguous = HashSet<String>()
+        for ((number, contact) in source) {
+            val value = digits(number)
+            if (value.length < 10) continue
+            val tail = value.takeLast(10)
+            val old = byTail.putIfAbsent(tail, contact)
+            if (old != null && old.name != contact.name) ambiguous.add(tail)
+        }
+        val index = ContactIndex(byTail, ambiguous)
+        contactIndexFor = source
+        contactIndexCache = index
+        return index
+    }
     private var aliases: Set<String> = emptySet()
     private val drafts = mutableMapOf<String, ComposeState>()
+    private val threadScrollRequests = mutableMapOf<String, Long>()
+
+    /** Incremented only by navigation that should land on the newest message. */
+    private fun requestThreadScroll(key: String) {
+        threadScrollRequests[key] = (threadScrollRequests[key] ?: 0L) + 1L
+    }
 
     var state by mutableStateOf(UiState())
         private set
@@ -94,6 +166,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var updatesJob: Job? = null
     private var queryJob: Job? = null
     private var syncing = false
+    private var session = 0L
     private var sending = false
     private var eventChannel: Channel<PushEvent>? = null
 
@@ -105,7 +178,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         publish()
         refreshContacts()
-        if (repo.activeAccount() != null && repo.password(repo.activeAccount()!!.id) != null) {
+        val active = repo.activeAccount()
+        if (active != null && repo.password(active.id) != null) {
             startUpdates()
             syncNow(full = false)
         }
@@ -125,38 +199,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun snapshot(): UiState {
-        val records = repo.messages()
+        val derived = derived()
         val account = repo.activeAccount()
         val query = state.query
         val searching = state.searching
-        val latest = latestByConversation(records)
-        val threadRows = latest.map { (key, m) ->
-            ThreadRow(
-                number = key,
-                name = conversationName(key, m),
-                snippet = snippet(m),
-                time = shortTime(m),
-                state = if (m.direction == "out") m.state else "",
-                hasMedia = m.media.isNotEmpty(),
-            )
-        }.sortedWith(compareByDescending<ThreadRow> { latest[it.number]?.stamp() ?: Instant.EPOCH }
-            .thenByDescending { it.number })
-            .filter { row ->
+        val queryLower = query.lowercase(Locale.ROOT)
+        val latest = derived.latest
+        // The conversation list is not visible from a thread, attachment,
+        // settings, or account editor, so defer this rebuild until we return.
+        val threadRows = if (state.screen == Screen.Conversations) {
+            latest.map { (key, m) ->
+                ThreadRow(
+                    number = key,
+                    name = conversationName(key, m),
+                    snippet = snippet(m),
+                    time = shortTime(m),
+                    state = if (m.direction == "out") m.state else "",
+                    hasMedia = m.media.isNotEmpty(),
+                )
+            }.sortedWith(compareByDescending<ThreadRow> { latest[it.number]?.stamp() ?: Instant.EPOCH }
+                .thenByDescending { it.number })
+                .filter { row ->
+                    !searching || query.isBlank() ||
+                        row.name.lowercase(Locale.ROOT).contains(queryLower) ||
+                        row.number.contains(query) || aliases.contains(row.number)
+                }
+        } else {
+            state.threads
+        }
+        val threadMessages = derived.byConversation[state.currentNumber].orEmpty()
+            .filter {
                 !searching || query.isBlank() ||
-                    row.name.lowercase(Locale.ROOT).contains(query.lowercase(Locale.ROOT)) ||
-                    row.number.contains(query) || aliases.contains(row.number)
+                    it.text.lowercase(Locale.ROOT).contains(queryLower)
             }
-        val threadMessages = records.filter { it.conversationKey == state.currentNumber }
-            .filter { !searching || query.isBlank() || it.text.lowercase(Locale.ROOT).contains(query.lowercase(Locale.ROOT)) }
-            .sortedForThread()
         val current = state.currentNumber
         return state.copy(
             threads = threadRows,
-            contactRows = contacts.map { (number, c) -> ContactRow(number, c.name, c.kind) }
-                .sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.number })),
+            contactRows = contactRows(),
             threadMessages = threadMessages,
+            threadScrollRequest = threadScrollRequests[current] ?: 0L,
             currentName = if (current.isNotEmpty()) {
-                val sample = records.firstOrNull { it.conversationKey == current }
+                val sample = derived.byConversation[current]?.firstOrNull()
                 conversationName(current, sample)
             } else {
                 ""
@@ -174,13 +257,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun contactFor(number: String): Contact? {
         contacts[number]?.let { return it }
-        val d = digits(number)
-        if (d.length >= 10) {
-            val tail = d.takeLast(10)
-            val matches = contacts.entries.filter { digits(it.key).endsWith(tail) }
-            if (matches.size == 1) return matches[0].value
-        }
-        return null
+        val value = digits(number)
+        if (value.length < 10) return null
+        val tail = value.takeLast(10)
+        val index = contactIndex()
+        return if (tail in index.ambiguous) null else index.byTail[tail]
     }
 
     private fun conversationName(key: String, sample: Message?): String {
@@ -217,8 +298,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             minutes < 60 -> "${minutes}m"
             minutes < 60 * 24 -> "${minutes / 60}h"
             minutes < 60 * 24 * 7 -> "${minutes / (60 * 24)}d"
-            else -> java.time.format.DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
-                .withZone(java.time.ZoneId.systemDefault()).format(stamp)
+            else -> SHORT_DATE.format(stamp)
         }
     }
 
@@ -231,30 +311,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startUpdates() {
+        // Invalidate results from work started for the previous account/config.
+        session++
+        syncing = false
         updatesJob?.cancel()
         eventChannel?.close()
         eventChannel = null
-        val mode = repo.config.updateMode
         updatesJob = viewModelScope.launch {
-            if (mode == "push") {
-                launchReconcile()
-                if (withContext(Dispatchers.IO) { repo.supportsEventStream() }) {
-                    launchEventStream()
-                } else {
-                    launchPoll()
-                }
-            } else {
-                launchPoll()
+            launchReconcile()
+            if (withContext(Dispatchers.IO) { repo.supportsEventStream() }) {
+                launchEventStream()
             }
-        }
-    }
-
-    private fun kotlinx.coroutines.CoroutineScope.launchPoll() {
-        launch {
-            while (isActive) {
-                delay(repo.config.pollSeconds.coerceAtLeast(15) * 1000L)
-                if (!syncing && !sending) syncNow(full = false)
-            }
+            // Without an event stream the reconcile loop above is the only
+            // periodic update path; there is no polling mode.
         }
     }
 
@@ -276,7 +345,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (gateway == null) break
                 try {
                     withContext(Dispatchers.IO) {
-                        gateway.streamEvents(repo.config.pollSeconds.coerceAtLeast(30)) { event ->
+                        gateway.streamEvents(30) { event ->
                             channel.trySend(event)
                         }
                     }
@@ -300,15 +369,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val events = batch.toList()
                 batch.clear()
-                processEvents(events)
+                processEvents(events, session)
             }
         }
     }
 
-    private suspend fun processEvents(events: List<PushEvent>) {
+    private suspend fun processEvents(events: List<PushEvent>, startedSession: Long) {
         val outcome = withContext(Dispatchers.IO) {
             runCatching { repo.eventMessages(events) }
         }
+        if (startedSession != session) return
         outcome.onSuccess { result ->
             repo.connected = true
             contacts = withContext(Dispatchers.IO) { runCatching { repo.contacts() }.getOrDefault(contacts) }
@@ -326,6 +396,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (adopted.isEmpty()) return
         val current = state.currentNumber
         val real = adopted[current] ?: return
+        requestThreadScroll(real)
         state = state.copy(screen = Screen.Thread(real), currentNumber = real)
     }
 
@@ -339,18 +410,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             notice("Set the account password in Settings")
             return
         }
+        val startedSession = session
         syncing = true
-        state = state.copy(busy = true)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { repo.sync(full) } }
+            if (startedSession != session) return@launch
             syncing = false
             result.onSuccess { outcome ->
                 contacts = outcome.contacts
                 applyAdoptions(outcome.adopted)
-                publish { it.copy(busy = false) }
+                publish()
             }.onFailure {
                 repo.connected = false
-                publish { it.copy(busy = false) }
+                publish()
                 notice(it.message ?: "Refresh failed")
             }
         }
@@ -359,8 +431,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Navigation ----
 
     fun openThread(number: String) {
-        val sample = repo.messages().firstOrNull { it.conversationKey == number }
+        val sample = derived().byConversation[number]?.firstOrNull()
         val group = sample?.isGroup == true
+        requestThreadScroll(number)
         state = state.copy(
             screen = Screen.Thread(number, newThread = false),
             currentNumber = number,
@@ -374,6 +447,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNewThread() {
+        requestThreadScroll("")
         state = state.copy(
             screen = Screen.Thread("", newThread = true),
             currentNumber = "",
@@ -384,26 +458,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAttachment(messageKey: String, partIndex: Int) {
-        val message = repo.messages().firstOrNull { it.key == messageKey } ?: return
+        val message = derived().byKey[messageKey] ?: return
         val part = message.media.getOrNull(partIndex) ?: return
+        val existing = part.localPath
+        val cached = existing.isNotEmpty() && File(existing).exists()
         state = state.copy(
             screen = Screen.AttachmentView(messageKey, partIndex),
-            attachment = AttachmentUi(message, part),
+            attachment = if (cached) {
+                AttachmentUi(message, part, path = existing)
+            } else {
+                AttachmentUi(message, part, busy = true)
+            },
         )
-        val existing = part.localPath
-        if (existing.isNotEmpty() && File(existing).exists()) {
-            state = state.copy(attachment = AttachmentUi(message, part, path = existing))
-        } else if (message.direction == "in") {
-            state = state.copy(attachment = AttachmentUi(message, part, busy = true))
-            viewModelScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { repo.ensureMedia(message, part) } }
-                result.onSuccess { path ->
-                    publish {
-                        it.copy(attachment = it.attachment?.copy(path = path, busy = false))
+        if (cached) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { repo.ensureMedia(message, part) } }
+            result.onSuccess { path ->
+                val size = File(path).length()
+                publish {
+                    val shown = it.attachment
+                    if (shown != null && shown.message.key == message.key && shown.part == part) {
+                        it.copy(
+                            attachment = shown.copy(
+                                path = path,
+                                busy = false,
+                                part = shown.part.copy(size = size),
+                            ),
+                        )
+                    } else {
+                        it
                     }
-                }.onFailure { failure ->
-                    publish {
-                        it.copy(attachment = it.attachment?.copy(busy = false, error = failure.message ?: "Download failed"))
+                }
+            }.onFailure { failure ->
+                publish {
+                    val shown = it.attachment
+                    if (shown != null && shown.message.key == message.key && shown.part == part) {
+                        it.copy(attachment = shown.copy(busy = false, error = failure.message ?: "Download failed"))
+                    } else {
+                        it
                     }
                 }
             }
@@ -449,22 +541,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         queryJob?.cancel()
         queryJob = viewModelScope.launch {
             delay(250)
-            val filtered = withContext(Dispatchers.IO) {
-                runCatching { if (state.query.isBlank()) repo.contacts() else repo.contacts(state.query) }.getOrDefault(contacts)
+            if (state.screen is Screen.Thread) {
+                // Thread search only filters message text; contact aliases are
+                // only used by the conversation list.
+                publish()
+                return@launch
             }
+            val requested = state.query
+            val filtered = withContext(Dispatchers.IO) {
+                runCatching { if (requested.isBlank()) repo.contacts() else repo.contacts(requested) }
+                    .getOrDefault(contacts)
+            }
+            if (state.query != requested) return@launch
             aliases = filtered.keys
-            if (state.query.isBlank()) contacts = filtered
+            if (requested.isBlank()) contacts = filtered
             publish()
         }
     }
 
     fun toggleSearch() {
+        queryJob?.cancel()
         state = state.copy(searching = !state.searching, query = "")
         aliases = emptySet()
         publish()
     }
 
     fun clearSearch() {
+        queryJob?.cancel()
         state = state.copy(searching = false, query = "")
         aliases = emptySet()
         publish()
@@ -509,6 +612,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addAttachment(uri: Uri) {
         val context = getApplication<Application>()
+        val alreadyAttached = state.compose.attachments.sumOf { it.size }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -536,6 +640,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         output.toByteArray()
                     } ?: throw SendFailure("Cannot read the selected file")
+                    if (alreadyAttached + bytes.size > 20L * 1024 * 1024) {
+                        throw SendFailure("Combined attachments exceed 20 MiB")
+                    }
                     val type = context.contentResolver.getType(uri) ?: "application/octet-stream"
                     PendingAttachment(name = name, contentType = type, size = bytes.size.toLong(), bytes = bytes)
                 }
@@ -591,6 +698,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 drafts.remove(key)
                 drafts.remove("")
                 numbers.forEach { drafts.remove(it) }
+                requestThreadScroll(key)
                 state = state.copy(
                     compose = if (sent.isGroup) {
                         ComposeState(recipients = sent.participants)
@@ -647,11 +755,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val next = repo.config.copy(activeAccount = id)
         repo.replaceConfig(next)
-        contacts = emptyMap()
         aliases = emptySet()
         state = state.copy(
             screen = Screen.Conversations, currentNumber = "", compose = ComposeState(),
-            query = "", searching = false, lastSync = null,
+            query = "", searching = false, lastSync = null, attachment = null,
         )
         drafts.clear()
         publish()
@@ -666,6 +773,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         username: String,
         password: String,
     ): String? {
+        if (sending && id == repo.config.activeAccount) return "Wait for the current send"
         val cleanedServer = server.trim().trimEnd('/')
         if (name.isBlank()) return "Account needs a name"
         val candidate = Account(
@@ -681,18 +789,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val existingPassword = id?.let { repo.password(it) }
         if (password.isBlank() && existingPassword.isNullOrEmpty()) return "Password is required"
-        if (password.isNotBlank()) repo.storePassword(candidate.id, password)
-        val accounts = repo.config.accounts.map { if (it.id == candidate.id) candidate else it } +
-            (if (repo.config.accounts.none { it.id == candidate.id }) listOf(candidate) else emptyList())
-        val active = repo.config.activeAccount.ifEmpty { candidate.id }
-        val next = repo.config.copy(accounts = accounts, activeAccount = active)
+        val previous = repo.config
+        val previousAccount = previous.accounts.firstOrNull { it.id == candidate.id }
+        val connectionChanged = previousAccount == null ||
+            previousAccount.server != candidate.server ||
+            previousAccount.username != candidate.username ||
+            password.isNotBlank()
+        val accounts = previous.accounts.map { if (it.id == candidate.id) candidate else it } +
+            (if (previous.accounts.none { it.id == candidate.id }) listOf(candidate) else emptyList())
+        val active = previous.activeAccount.ifEmpty { candidate.id }
+        val next = previous.copy(accounts = accounts, activeAccount = active)
         val error = next.validate()
         if (error != null) return error
+        if (password.isNotBlank()) repo.storePassword(candidate.id, password)
         repo.replaceConfig(next)
-        if (active == candidate.id) repo.reloadActive()
-        refreshContacts()
-        startUpdates()
-        if (active == candidate.id) syncNow(full = false)
+        val activeChanged = previous.activeAccount != active
+        if (candidate.id == active && (activeChanged || connectionChanged)) {
+            if (!activeChanged) repo.reloadActive()
+            startUpdates()
+            syncNow(full = false)
+        } else {
+            publish()
+        }
         return null
     }
 
@@ -709,14 +827,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAccount(id: String): String? {
         if (repo.config.accounts.size <= 1) return "Keep at least one account"
+        if (sending) return "Wait for the current send"
+        val wasActive = repo.config.activeAccount == id
         val accounts = repo.config.accounts.filterNot { it.id == id }
-        val active = if (repo.config.activeAccount == id) accounts.first().id else repo.config.activeAccount
+        val active = if (wasActive) accounts.first().id else repo.config.activeAccount
         repo.removePassword(id)
         repo.replaceConfig(repo.config.copy(accounts = accounts, activeAccount = active))
-        repo.reloadActive()
         state = state.copy(screen = Screen.Settings)
-        startUpdates()
-        syncNow(full = false)
+        if (wasActive) {
+            startUpdates()
+            syncNow(full = false)
+        } else {
+            publish()
+        }
         return null
     }
 
@@ -735,11 +858,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveSettings(next: Config): String? {
         val error = next.validate()
         if (error != null) return error
+        if (sending) return "Wait for the current send"
+        if (next == repo.config) {
+            state = state.copy(screen = Screen.Conversations)
+            publish()
+            return null
+        }
+        val previous = repo.config
         repo.replaceConfig(next)
-        repo.reloadActive()
+        val connectionChanged = previous.timeoutSeconds != next.timeoutSeconds
+        if (connectionChanged) repo.reloadActive()
+        val loopsChanged = connectionChanged ||
+            previous.reconcileSeconds != next.reconcileSeconds
         state = state.copy(screen = Screen.Conversations)
-        startUpdates()
-        syncNow(full = false)
+        if (loopsChanged) startUpdates()
+        if (connectionChanged) syncNow(full = false)
         publish()
         return null
     }
@@ -747,13 +880,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setTheme(theme: String) {
         val next = repo.config.copy(theme = theme)
         repo.replaceConfig(next)
-        publish()
-    }
-
-    fun setUpdateMode(mode: String) {
-        val next = repo.config.copy(updateMode = mode)
-        repo.replaceConfig(next)
-        startUpdates()
         publish()
     }
 

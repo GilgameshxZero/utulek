@@ -40,7 +40,7 @@ private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 private val WHOLE_SECONDS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(java.time.ZoneOffset.UTC)
 
 class Gateway(server: String, private val username: String, private val password: String, timeoutSeconds: Int) {
-    val base: String = server.trimEnd('/')
+    private val base: String = server.trimEnd('/')
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
         .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
@@ -78,8 +78,9 @@ class Gateway(server: String, private val username: String, private val password
 
     private fun <T> requestJson(method: String, path: String, body: String?, decode: (String) -> T): Pair<Response, T> {
         request(method, path, body).use { response ->
+            val length = response.body?.contentLength() ?: -1L
+            if (length > 32L * 1024 * 1024) throw ApiError("Gateway response is too large")
             val text = response.body?.string().orEmpty()
-            if (text.length > 32 * 1024 * 1024) throw ApiError("Gateway response is too large")
             val value = try {
                 decode(text)
             } catch (e: Exception) {
@@ -201,6 +202,8 @@ class Gateway(server: String, private val username: String, private val password
 
     fun download(messageId: String, part: Attachment): ByteArray {
         request("GET", "/inbox/${urlEncode(messageId)}/attachments/${part.partId}").use { response ->
+            val length = response.body?.contentLength() ?: -1L
+            if (length > 64L * 1024 * 1024) throw ApiError("Attachment exceeds 64 MiB")
             val data = response.body?.bytes() ?: throw ApiError("Attachment download failed")
             if (data.size > 64 * 1024 * 1024) throw ApiError("Attachment exceeds 64 MiB")
             return data

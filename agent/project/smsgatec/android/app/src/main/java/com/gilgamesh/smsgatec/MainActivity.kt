@@ -1,9 +1,10 @@
 package com.gilgamesh.smsgatec
 
 import android.content.Intent
-import android.net.Uri
+import android.graphics.Color
 import android.os.Bundle
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,6 +17,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -63,6 +65,14 @@ class MainActivity : ComponentActivity() {
                 else -> resources.configuration.uiMode and
                     android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
                     android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
+            LaunchedEffect(dark) {
+                val bar = if (dark) Color.BLACK else Color.WHITE
+                window.statusBarColor = bar
+                window.navigationBarColor = bar
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
             }
             SmsgatecTheme(dark) {
                 BackHandler(enabled = state.screen != Screen.Conversations) { vm.back() }

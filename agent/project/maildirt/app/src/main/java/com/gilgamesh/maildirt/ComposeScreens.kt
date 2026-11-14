@@ -1,106 +1,57 @@
 package com.gilgamesh.maildirt
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
-import android.view.MotionEvent
-import android.view.ViewConfiguration
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+
+
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.FileProvider
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
-import kotlin.math.abs
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ComposeScreen(vm: MainViewModel) {
     val seed = vm.composeSeed ?: return
@@ -110,7 +61,7 @@ internal fun ComposeScreen(vm: MainViewModel) {
     var to by remember { mutableStateOf(TextFieldValue(seed.to)) }
     var cc by remember { mutableStateOf(TextFieldValue(seed.cc)) }
     var bcc by remember { mutableStateOf(TextFieldValue(seed.bcc)) }
-    var subject by remember { mutableStateOf(seed.subject) }
+    var subject by remember { mutableStateOf(TextFieldValue(seed.subject)) }
     var bodyField by remember {
         mutableStateOf(TextFieldValue(seed.body, selection = TextRange(0)))
     }
@@ -135,7 +86,7 @@ internal fun ComposeScreen(vm: MainViewModel) {
         to = to.text,
         cc = cc.text,
         bcc = bcc.text,
-        subject = subject,
+        subject = subject.text,
         body = body,
     )
     val activeValue = when (activeField) {
@@ -167,134 +118,142 @@ internal fun ComposeScreen(vm: MainViewModel) {
 
     Scaffold(
         topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .background(Color.White)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = { vm.postponeCompose(fields, attachments) },
-                    enabled = !posting && !sending,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_draft),
-                        contentDescription = "Save draft",
-                    )
-                }
-                Text(
-                    when {
-                        seed.draftPath != null -> "Draft"
-                        seed.subject.startsWith("Fwd:", true) -> "Forward"
-                        seed.inReplyTo != null -> "Reply"
-                        else -> "New message"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                )
-                IconButton(
-                    onClick = { vm.discardCompose() },
-                    enabled = !sending && !posting,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete),
-                        contentDescription = "Discard",
-                    )
-                }
-                IconButton(
-                    onClick = { vm.sendCompose(fields, attachments) },
-                    enabled = !sending && !posting,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_send),
-                        contentDescription = "Send",
-                    )
-                }
-            }
+            AppTopBar(
+                title = when {
+                    seed.draftPath != null -> "Draft"
+                    seed.subject.startsWith("Fwd:", true) -> "Forward"
+                    seed.inReplyTo != null -> "Reply"
+                    else -> "New message"
+                },
+                leading = {
+                    BarIcon(
+                        R.drawable.ic_draft,
+                        "Save draft",
+                        enabled = !posting && !sending,
+                        tint = Color.White,
+                    ) { vm.postponeCompose(fields, attachments) }
+                },
+                actions = {
+                    BarIcon(
+                        R.drawable.ic_send,
+                        "Send",
+                        enabled = !sending && !posting,
+                        tint = Color.White,
+                    ) { vm.sendCompose(fields, attachments) }
+                    BarIcon(
+                        R.drawable.ic_delete,
+                        "Discard",
+                        enabled = !sending && !posting,
+                        tint = Color.White,
+                    ) { vm.discardCompose() }
+                },
+            )
         },
     ) { padding ->
         val base = Modifier
             .fillMaxSize()
             .padding(padding)
             .verticalScroll(scrollState, enabled = !paged)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = ScreenPadding, vertical = 2.dp)
         val modifier = if (paged) base.pagedScroll(scrollState) else base
         Column(modifier = modifier) {
             vm.composeError?.let { error ->
-                Text(error, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Not sent", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        error,
+                        fontSize = 13.sp,
+                        fontStyle = FontStyle.Italic,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                }
             }
+            ItemRow(
+                onClick = { vm.openIdentityPicker(fields, attachments) },
+                horizontalPadding = 0.dp,
+                verticalPadding = 4.dp,
+                minHeight = 36.dp,
+                title = {
+                    Text(
+                        identity?.displayLabel ?: "Choose identity",
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                },
+                trailing = { Text("\u203A", fontSize = 18.sp, lineHeight = 22.sp) },
+            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.Black.copy(alpha = 0.3f)))
+
+            FormValueField(
+                value = to,
+                onValueChange = { to = it.withoutNewlines() },
+                placeholder = "To",
+                onFocus = { activeField = "to" },
+            )
+            if (activeField == "to") {
+                for (suggestion in suggestions) {
+                    SuggestionRow(suggestion) { to = to.autofilled(it); activeField = "to" }
+                }
+            }
+            FormValueField(
+                value = cc,
+                onValueChange = { cc = it.withoutNewlines() },
+                placeholder = "Cc",
+                onFocus = { activeField = "cc" },
+            )
+            if (activeField == "cc") {
+                for (suggestion in suggestions) {
+                    SuggestionRow(suggestion) { cc = cc.autofilled(it); activeField = "cc" }
+                }
+            }
+            FormValueField(
+                value = bcc,
+                onValueChange = { bcc = it.withoutNewlines() },
+                placeholder = "Bcc",
+                onFocus = { activeField = "bcc" },
+            )
+            if (activeField == "bcc") {
+                for (suggestion in suggestions) {
+                    SuggestionRow(suggestion) { bcc = bcc.autofilled(it); activeField = "bcc" }
+                }
+            }
+            FormValueField(
+                value = subject,
+                onValueChange = { subject = it.withoutNewlines() },
+                placeholder = "Subject",
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { vm.openIdentityPicker(fields, attachments) }
-                    .padding(vertical = 8.dp),
+                    .clickable { picker.launch(arrayOf("*/*")) }
+                    .heightIn(min = 36.dp)
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("From", fontSize = 13.sp)
-                    Text(
-                        identity?.displayLabel ?: "Choose identity",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-                Text("\u203A", fontSize = 26.sp)
-            }
-
-            RecipientField(
-                label = "To",
-                value = to,
-                onValueChange = { to = it },
-                onFocus = { activeField = "to" },
-                suggestions = if (activeField == "to") suggestions else emptyList(),
-                onPick = { to = to.autofilled(it); activeField = "to" },
-            )
-            RecipientField(
-                label = "Cc",
-                value = cc,
-                onValueChange = { cc = it },
-                onFocus = { activeField = "cc" },
-                suggestions = if (activeField == "cc") suggestions else emptyList(),
-                onPick = { cc = cc.autofilled(it); activeField = "cc" },
-            )
-            RecipientField(
-                label = "Bcc",
-                value = bcc,
-                onValueChange = { bcc = it },
-                onFocus = { activeField = "bcc" },
-                suggestions = if (activeField == "bcc") suggestions else emptyList(),
-                onPick = { bcc = bcc.autofilled(it); activeField = "bcc" },
-            )
-            OutlinedTextField(
-                value = subject,
-                onValueChange = { subject = it.replace("\n", "") },
-                label = { Text("Subject") },
-                singleLine = false,
-                minLines = 1,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { picker.launch(arrayOf("*/*")) }) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_attach),
-                        contentDescription = "Add attachment",
-                    )
-                }
-                Text(
-                    if (attachments.isEmpty()) {
-                        "No attachments"
-                    } else {
-                        "${attachments.size} attachment" + if (attachments.size == 1) "" else "s"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
+                Icon(
+                    painter = painterResource(R.drawable.ic_attach),
+                    contentDescription = "Add attachment",
+                    modifier = Modifier.size(18.dp),
                 )
+                Text(
+                    "Attach",
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                Text("\u203A", fontSize = 18.sp, lineHeight = 22.sp)
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.Black.copy(alpha = 0.25f)))
             for ((index, attachment) in attachments.withIndex()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -302,90 +261,62 @@ internal fun ComposeScreen(vm: MainViewModel) {
                 ) {
                     Text(
                         attachment.name,
-                        style = MaterialTheme.typography.bodyMedium,
+                        fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = {
-                        attachments = attachments.filterIndexed { i, _ -> i != index }
-                    }) {
-                        Text("Remove")
+                    Box(
+                        modifier = Modifier
+                            .clickable {
+                                attachments = attachments.filterIndexed { i, _ -> i != index }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("\u00D7", fontSize = 16.sp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
+            FormValueField(
                 value = bodyField,
                 onValueChange = { bodyField = it },
-                placeholder = { Text("Message") },
-                minLines = 6,
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "Message",
+                minLines = 8,
             )
 
             if (sending) {
-                Spacer(Modifier.height(8.dp))
-                Text("Sending...", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Sending...", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
             if (posting) {
-                Spacer(Modifier.height(8.dp))
-                Text("Saving draft...", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text("Saving draft...", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
-
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RecipientField(
-    label: String,
-    value: TextFieldValue,
-    onValueChange: (TextFieldValue) -> Unit,
-    onFocus: () -> Unit,
-    suggestions: List<AddressEntry>,
-    onPick: (AddressEntry) -> Unit,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { next -> onValueChange(next.withoutNewlines()) },
-        label = { Text(label) },
-        singleLine = false,
-        minLines = 1,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+private fun SuggestionRow(suggestion: AddressEntry, onPick: (AddressEntry) -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .onFocusChanged { if (it.isFocused) onFocus() },
-    )
-    for (suggestion in suggestions) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onPick(suggestion) }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                if (suggestion.name.isNotBlank()) {
-                    Text(
-                        suggestion.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    suggestion.address,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+            .clickable { onPick(suggestion) }
+            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (suggestion.name.isNotBlank()) {
+                "${suggestion.name}  ${suggestion.address}"
+            } else {
+                suggestion.address
+            },
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -404,7 +335,7 @@ internal fun IdentityPickerScreen(vm: MainViewModel) {
         if (identities.isEmpty()) {
             Text(
                 "No sender identities configured.",
-                modifier = Modifier.padding(padding).padding(20.dp),
+                modifier = Modifier.padding(padding).padding(ScreenPadding),
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -412,7 +343,7 @@ internal fun IdentityPickerScreen(vm: MainViewModel) {
                     ListRow(
                         title = identity.displayLabel,
                         subtitle = if (identity.authMode == AuthMode.XOAUTH2) {
-                            "Gmail XOAUTH2 · ${identity.smtpHost}"
+                            "XOAUTH2 · ${identity.smtpHost}"
                         } else {
                             "SMTP · ${identity.smtpHost}"
                         },
@@ -503,7 +434,7 @@ internal fun CalendarReplyScreen(vm: MainViewModel) {
             .fillMaxSize()
             .padding(padding)
             .verticalScroll(scrollState, enabled = !paged)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = ScreenPadding, vertical = 8.dp)
         val columnModifier = if (paged) base.pagedScroll(scrollState) else base
 
         Column(modifier = columnModifier) {
@@ -547,9 +478,9 @@ internal fun CalendarReplyScreen(vm: MainViewModel) {
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Your response", style = MaterialTheme.typography.titleMedium)
+            SectionHeader("Your response", indent = 0.dp)
             for (state in CalendarResponseState.entries) {
-                ChoiceRow(
+                CheckRow(
                     label = state.label,
                     selected = response == state,
                     enabled = !sending,
@@ -558,12 +489,12 @@ internal fun CalendarReplyScreen(vm: MainViewModel) {
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Respond as", style = MaterialTheme.typography.titleMedium)
+            SectionHeader("Respond as", indent = 0.dp)
             if (identities.isEmpty()) {
                 Text("No sender identities configured.", style = MaterialTheme.typography.bodyLarge)
             }
             for (identity in identities) {
-                ChoiceRow(
+                CheckRow(
                     label = identity.displayLabel,
                     selected = identity.id == selectedIdentityId,
                     enabled = !sending,
@@ -588,41 +519,11 @@ private fun InviteDetail(label: String, value: String) {
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.bodyMedium,
+            fontSize = 13.sp,
+            fontStyle = FontStyle.Italic,
             modifier = Modifier.width(72.dp),
         )
         Text(value, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
     }
 }
 
-@Composable
-private fun ChoiceRow(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onSelect: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onSelect)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
-            if (selected) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = "Selected",
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}

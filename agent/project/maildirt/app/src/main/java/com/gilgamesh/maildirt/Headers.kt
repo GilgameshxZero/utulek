@@ -13,7 +13,6 @@ data class RawHeaderInfo(
     val subject: String,
     val date: Long,
     val hasAttachments: Boolean,
-    val messageId: String?,
 )
 
 /** One shared header reader for maildir listing, address book, search and notifications. */
@@ -35,7 +34,6 @@ object HeaderParser {
             subject = decode(headers["subject"].orEmpty()).ifBlank { "(no subject)" },
             date = parseDate(headers["date"].orEmpty(), fallback),
             hasAttachments = contentType.contains("multipart/mixed", ignoreCase = true),
-            messageId = headers["message-id"]?.trim()?.takeIf { it.isNotBlank() },
         )
     }
 

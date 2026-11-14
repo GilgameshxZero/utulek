@@ -17,7 +17,6 @@ import org.bouncycastle.openpgp.operator.jcajce.JcePBEKeyEncryptionMethodGenerat
 import org.bouncycastle.openpgp.operator.jcajce.JcePBEDataDecryptorFactoryBuilder
 import org.bouncycastle.openpgp.operator.jcajce.JcePGPDataEncryptorBuilder
 import java.security.SecureRandom
-import java.security.Security
 
 /** Symmetric OpenPGP (AES256, no compression, literal data) used by the Gmail token file. */
 object GpgToken {

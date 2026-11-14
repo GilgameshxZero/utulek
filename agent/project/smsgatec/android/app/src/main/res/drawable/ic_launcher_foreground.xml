@@ -2,10 +2,36 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Speech bubble kept inside the adaptive-icon safe zone. -->
-    <path
-        android:fillColor="#FF000000"
-        android:pathData="M38,34 H70 A8,8 0 0 1 78,42 V62 A8,8 0 0 1 70,70 H56 L44,82 V70 H38 A8,8 0 0 1 30,62 V42 A8,8 0 0 1 38,34 Z" />
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!--
+      snowfall/sms_messaging_android_icon.svg kept at its native 512 viewport.
+      The artwork is scaled to 90% so the rotated corners and 17-unit stroke stay
+      within the adaptive-icon mask (about 35 units of the 36-unit visible
+      radius), matching the maildirt envelope's footprint. The white background
+      comes from the adaptive background layer.
+    -->
+    <group
+        android:rotation="-9"
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.9"
+        android:scaleY="0.9">
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FF000000"
+            android:strokeWidth="17"
+            android:strokeLineJoin="round"
+            android:strokeLineCap="round"
+            android:pathData="M143,153 H369 C387,153 401,167 401,185 V285 C401,303 387,317 369,317 H222 L158,368 V317 H143 C125,317 111,303 111,285 V185 C111,167 125,153 143,153 Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M180,236 A11,11 0 1 1 202,236 A11,11 0 1 1 180,236 Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M245,236 A11,11 0 1 1 267,236 A11,11 0 1 1 245,236 Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M310,236 A11,11 0 1 1 332,236 A11,11 0 1 1 310,236 Z" />
+    </group>
 </vector>

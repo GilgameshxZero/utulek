@@ -46,8 +46,6 @@ class ConfigStore(context: Context) {
         return config.copy(
             accounts = accounts,
             activeAccount = active,
-            updateMode = if (config.updateMode in setOf("push", "poll")) config.updateMode else "poll",
-            pollSeconds = config.pollSeconds.coerceIn(15, 3600),
             reconcileSeconds = config.reconcileSeconds.coerceIn(60, 86400),
             timeoutSeconds = config.timeoutSeconds.coerceIn(3, 120),
             theme = if (config.theme in setOf("auto", "light", "dark")) config.theme else "auto",

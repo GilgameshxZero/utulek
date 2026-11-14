@@ -25,8 +25,8 @@ android {
         applicationId = "com.gilgamesh.maildirt"
         minSdk = 28
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.5.3"
+        versionCode = 39
+        versionName = "0.7.1"
     }
 
     signingConfigs {
@@ -41,6 +41,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Same signing key as release so a debug build can replace an installed
+            // release build without wiping app state (fast emulator iteration).
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = false

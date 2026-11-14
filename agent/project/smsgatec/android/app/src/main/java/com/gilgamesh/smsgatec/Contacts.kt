@@ -11,7 +11,7 @@ class ContactBook(private val context: Context) {
     private var system: Map<String, Contact> = emptyMap()
     private var systemLoaded = false
 
-    fun hasContactsPermission(): Boolean =
+    private fun hasContactsPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
 

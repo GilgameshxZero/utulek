@@ -14,8 +14,8 @@ allprojects {
 }
 
 val verifyArtifactLayout by tasks.registering {
+    val rootDir = rootProject.projectDir
     doLast {
-        val rootDir = rootProject.projectDir
         val strays = listOf("build", "app/build")
             .map { File(rootDir, it) }
             .filter { it.exists() }

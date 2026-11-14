@@ -15,13 +15,13 @@ data class MaildirEntry(
     val separator: Char?,
     val unread: Boolean,
     val replied: Boolean,
-    val flagged: Boolean,
     val hasAttachments: Boolean,
     val from: String,
     val subject: String,
     val date: Long,
     val size: Long,
     val fromAddress: String = "",
+    val to: String = "",
 )
 
 @Serializable
@@ -45,13 +45,20 @@ data class FolderIndex(
 class FolderIndexStore(context: Context) {
     private val dir = File(context.filesDir, "index").apply { mkdirs() }
     private val json = Json { ignoreUnknownKeys = true }
+    private val cache = HashMap<String, Pair<Long, FolderIndex>>()
 
     fun load(folderPath: String): FolderIndex = synchronized(LOCK) {
-        runCatching {
-            val file = fileFor(folderPath)
-            if (file.exists()) json.decodeFromString(FolderIndex.serializer(), file.readText())
-            else FolderIndex()
+        val file = fileFor(folderPath)
+        if (!file.exists()) return@synchronized FolderIndex()
+        val mtime = file.lastModified()
+        cache[folderPath]?.let { (cachedMtime, index) ->
+            if (cachedMtime == mtime) return@synchronized index
+        }
+        val index = runCatching {
+            json.decodeFromString(FolderIndex.serializer(), file.readText())
         }.getOrDefault(FolderIndex())
+        cache[folderPath] = mtime to index
+        index
     }
 
     fun save(folderPath: String, index: FolderIndex) {
@@ -77,7 +84,15 @@ class FolderIndexStore(context: Context) {
                     }
                 }
                 if (tmp.exists()) tmp.delete()
+                cache[folderPath] = file.lastModified() to index
             }
+        }
+    }
+
+    fun remove(folderPath: String) {
+        synchronized(LOCK) {
+            cache.remove(folderPath)
+            runCatching { fileFor(folderPath).delete() }
         }
     }
 
@@ -97,7 +112,6 @@ class MaildirFolderStore(
 ) {
     val root: File = runCatching { File(folder.path).canonicalFile }
         .getOrDefault(File(folder.path))
-    val role: FolderRole = folder.role
 
     fun isValid(): Boolean =
         File(root, "cur").isDirectory &&
@@ -137,7 +151,6 @@ class MaildirFolderStore(
                         subject = cached.subject,
                         date = cached.date,
                         hasAttachments = cached.hasAttachments,
-                        messageId = null,
                     )
                 } else {
                     HeaderParser.info(file)
@@ -161,13 +174,13 @@ class MaildirFolderStore(
                         separator = fileInfo.separator,
                         unread = !fileInfo.flags.contains('S'),
                         replied = fileInfo.flags.contains('R'),
-                        flagged = fileInfo.flags.contains('F'),
                         hasAttachments = info.hasAttachments,
                         from = info.from,
                         subject = info.subject,
                         date = info.date,
                         size = size,
                         fromAddress = info.fromAddress,
+                        to = info.to,
                     ),
                 )
             }
@@ -212,7 +225,6 @@ class MaildirFolderStore(
             separator = separator,
             unread = !flags.contains('S'),
             replied = flags.contains('R'),
-            flagged = flags.contains('F'),
         )
     }
 
@@ -260,7 +272,6 @@ class MaildirFolderStore(
             separator = info.separator,
             unread = !info.flags.contains('S'),
             replied = info.flags.contains('R'),
-            flagged = info.flags.contains('F'),
             hasAttachments = false,
             from = "",
             subject = "",

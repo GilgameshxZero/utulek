@@ -36,11 +36,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        AppVisibility.foreground = true
     }
 
     override fun onPause() {
-        AppVisibility.foreground = false
+        MailNotificationService.scanNow(this)
         super.onPause()
     }
 
@@ -57,7 +56,6 @@ class MainActivity : ComponentActivity() {
 
 private val Black = Color(0xFF000000)
 private val White = Color(0xFFFFFFFF)
-val InkDim = Color(0x9E000000)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

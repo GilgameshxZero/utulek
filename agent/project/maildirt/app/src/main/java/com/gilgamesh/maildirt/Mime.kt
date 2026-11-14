@@ -3,13 +3,9 @@ package com.gilgamesh.maildirt
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
-import java.io.ByteArrayInputStream
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.Properties
-import java.util.TimeZone
 import javax.mail.Address
 import javax.mail.Message
 import javax.mail.Multipart
@@ -41,6 +37,7 @@ data class ParsedMessage(
     val from: String,
     val to: String,
     val cc: String,
+    val bcc: String,
     val date: Long,
     val html: String?,
     val text: String?,
@@ -70,9 +67,8 @@ class MimeReader(private val context: Context) {
             runCatching { stampFile.writeText(stamp) }
         }
 
-        val bytes = file.inputStream().use { it.readBytes() }
         val session = Session.getInstance(Properties())
-        val message = MimeMessage(session, ByteArrayInputStream(bytes))
+        val message = file.inputStream().buffered().use { MimeMessage(session, it) }
 
         val state = ParseState()
         walk(message, state, cacheDir, reuse)
@@ -96,6 +92,7 @@ class MimeReader(private val context: Context) {
             from = formatAddresses(message.from),
             to = formatAddresses(message.getRecipients(Message.RecipientType.TO)),
             cc = formatAddresses(message.getRecipients(Message.RecipientType.CC)),
+            bcc = formatAddresses(message.getRecipients(Message.RecipientType.BCC)),
             date = runCatching { message.sentDate?.time }.getOrNull() ?: file.lastModified(),
             html = state.html,
             text = state.text,
@@ -117,6 +114,78 @@ class MimeReader(private val context: Context) {
         val calendarTexts = ArrayList<String>()
         var inlineBytes = 0
     }
+
+    /** Keeps per-message attachment/inline caches bounded across launches. */
+    fun pruneCaches(maxBytes: Long = 256L * 1024 * 1024) {
+        val dirs = context.cacheDir.listFiles { file ->
+            file.isDirectory && file.name.startsWith("msg_")
+        } ?: return
+        var total = dirs.sumOf { dirSize(it) }
+        if (total <= maxBytes) return
+        for (dir in dirs.sortedBy { it.lastModified() }) {
+            if (total <= maxBytes) break
+            total -= dirSize(dir)
+            dir.deleteRecursively()
+        }
+    }
+
+    /** Plain-text preview of the body, never MIME headers or HTML tags. */
+    fun preview(file: File, maxChars: Int = 400): String {
+        val parsed = runCatching {
+            val session = Session.getInstance(Properties())
+            file.inputStream().buffered().use { MimeMessage(session, it) }
+        }.getOrNull()
+        val text = parsed?.let { previewText(it) }.orEmpty()
+        return text
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(maxChars)
+            .ifBlank { HeaderParser.bodyText(file, 4096).replace(Regex("\\s+"), " ").trim().take(maxChars) }
+    }
+
+    private fun previewText(message: Part): String {
+        var plain: String? = null
+        var html: String? = null
+        fun walk(part: Part) {
+            if (plain != null) return
+            val fileName = runCatching { part.fileName }.getOrNull()
+            val disposition = runCatching { part.disposition }.getOrNull()
+            val attachment = !fileName.isNullOrBlank() ||
+                Part.ATTACHMENT.equals(disposition, true)
+            if (!attachment && part.isMimeType("text/plain")) {
+                plain = runCatching { part.content as? String }.getOrNull()
+                if (!plain.isNullOrBlank()) return
+            }
+            if (!attachment && html == null && part.isMimeType("text/html")) {
+                html = runCatching { part.content as? String }.getOrNull()
+            }
+            if (part.isMimeType("multipart/*")) {
+                val multipart = runCatching { part.content as? Multipart }.getOrNull()
+                if (multipart != null) {
+                    for (index in 0 until multipart.count) {
+                        runCatching { multipart.getBodyPart(index) }.getOrNull()?.let { walk(it) }
+                        if (plain != null) return
+                    }
+                }
+            } else if (part.isMimeType("message/rfc822")) {
+                val inner = runCatching { part.content as? Part }.getOrNull()
+                if (inner != null) walk(inner)
+            }
+        }
+        walk(message)
+        return plain?.takeIf { it.isNotBlank() }
+            ?: html?.takeIf { it.isNotBlank() }?.let { MailText.stripHtml(it) }
+            ?: ""
+    }
+
+    fun clearCaches() {
+        context.cacheDir.listFiles { file ->
+            file.isDirectory && file.name.startsWith("msg_")
+        }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun dirSize(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     private fun Attachment.isCalendarFile(): Boolean =
         mimeType.equals("text/calendar", ignoreCase = true) ||
@@ -282,9 +351,9 @@ private const val SHARE_ICON_SVG =
 fun renderSourceHtml(source: String): String =
     "<!doctype html><html><head><meta charset=\"utf-8\">" +
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
-        "<style>html,body{margin:0;padding:6px;background:#fff;color:#000;}" +
+        "<style>html{margin:0;padding:0;}body{margin:0;padding:12px;background:#fff;color:#000;}" +
         "body{font-family:monospace;font-size:12px;line-height:1.3;}" +
-        "pre{white-space:pre-wrap;word-wrap:break-word;}</style></head><body><pre>" +
+        "pre{white-space:pre-wrap;word-wrap:break-word;margin:0;}</style></head><body><pre>" +
         escapeHtml(source) + "</pre></body></html>"
 
 fun renderMessageHtml(message: ParsedMessage, alternativeMime: String? = null): String {
@@ -308,56 +377,59 @@ fun renderMessageHtml(message: ParsedMessage, alternativeMime: String? = null): 
     builder.append(
         """
         <style>
-        html,body{margin:0;padding:4px;background:#fff;color:#000;width:100%;max-width:100%;overflow-x:hidden;}
-        body{font-family:sans-serif;font-size:18px;line-height:1.45;word-wrap:break-word;overflow-wrap:anywhere;filter:grayscale(1);}
-        body *{margin-left:0!important;margin-right:0!important;padding-left:0!important;padding-right:0!important;}
-        html,body{background:#fff!important;}
-        body,div,p,span,li,td,th,tr,table,h1,h2,h3,h4,h5,h6,blockquote,pre,code{color:#000!important;background-color:transparent!important;}
-        *{box-sizing:border-box;min-width:0!important;max-width:100%!important;}
-        div,p,span,li,td,th{min-width:0!important;max-width:100%!important;white-space:normal!important;overflow-wrap:anywhere!important;word-break:break-word!important;}
-        table{width:100%!important;max-width:100%!important;table-layout:fixed!important;border-collapse:collapse!important;border-spacing:0!important;}
-        td,th{width:auto!important;}
-        img,svg,video,iframe,canvas{width:auto!important;max-width:100%!important;height:auto!important;}
-        pre,code{white-space:pre-wrap!important;word-break:break-word!important;max-width:100%!important;font-family:sans-serif;font-size:18px;}
-        blockquote{margin:6px 0;padding-left:8px;font-style:italic;}
-        a{color:#000;text-decoration:underline;}
-        .header{margin:0 0 10px 0;padding:0;background:#fff!important;}
-        .field{margin:6px 0;}
-        .field .label{display:block;font-size:16px;font-weight:bold;text-transform:uppercase;letter-spacing:0.4px;line-height:1.2;}
-        .value,.value-list,.subject-value{font-size:16px;line-height:1.35;}
-        .attachments{margin:6px 0 10px 0;background:#fff!important;}
-        .attach-summary{display:flex;align-items:center;gap:7px;font-size:16px;font-weight:bold;padding:2px 0 4px 0;}
-        .summaryicon{width:18px!important;height:18px!important;max-width:18px!important;max-height:18px!important;display:block;}
-        .attach{display:flex;align-items:center;gap:8px;font-size:16px;line-height:1.3;margin:3px 0;}
+        html,body{margin:0;padding:0;background:#fff;color:#000;width:100%;max-width:100%;overflow-x:hidden;}
+        *{box-sizing:border-box;}
+        body{font-family:sans-serif;font-size:16px;line-height:1.45;word-wrap:break-word;overflow-wrap:anywhere;filter:grayscale(1);}
+        .header{width:100%;padding:10px 12px 0 12px;background:#fff!important;}
+        .subject{font-size:16px;font-weight:600;line-height:1.45;margin:0;overflow-wrap:anywhere;}
+        .from-address{font-size:16px;line-height:1.45;margin:0;overflow-wrap:anywhere;}
+        .fields{width:100%;table-layout:fixed;border-collapse:collapse;margin:0;background:#fff!important;}
+        .fields td{padding:0;border:0;vertical-align:top;font-size:16px;line-height:1.45;color:#000;}
+        .fields td.lbl{width:54px;font-style:italic;white-space:nowrap;padding-right:12px;box-sizing:border-box;}
+        .fields td.val{overflow-wrap:anywhere;word-wrap:break-word;}
+
+        .attachments{padding:6px 12px 4px 12px;background:#fff!important;}
+        .summaryicon{width:16px!important;height:16px!important;max-width:16px!important;max-height:16px!important;display:block;}
+        .fileicon{flex:none;display:inline-flex;width:16px;height:16px;align-items:center;justify-content:center;}
+        .attach{display:flex;align-items:center;gap:8px;font-size:16px;line-height:1.45;margin:0;}
         .attach .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap!important;}
         .attach .name a{color:#000;text-decoration:underline;}
         .attach .size{font-size:13px;white-space:nowrap!important;}
         .attach .share{flex:none;display:inline-flex;width:26px;height:26px;align-items:center;justify-content:center;}
         .shareicon{width:20px!important;height:20px!important;max-width:20px!important;max-height:20px!important;display:block;}
+        .body{margin:0 12px;padding:4px 0 14px 0;background:#fff!important;}
+        .body > :first-child,.body p:first-child,.body div:first-child,.body table:first-child{margin-top:0!important;}
+        .body pre{margin:0!important;}
+        .body *{margin-left:0!important;margin-right:0!important;padding-left:0!important;padding-right:0!important;box-sizing:border-box;min-width:0!important;max-width:100%!important;}
+        .body *,.body div,.body p,.body span,.body li,.body td,.body th,.body tr,.body table,h1,h2,h3,h4,h5,h6,.body blockquote{color:#000!important;background-color:transparent!important;background-image:none!important;}
+        .body [bgcolor]{background-color:transparent!important;}
+        .body div,.body p,.body span,.body li,.body td,.body th{min-width:0!important;max-width:100%!important;white-space:normal!important;overflow-wrap:anywhere!important;word-break:break-word!important;}
+        .body table{width:100%!important;max-width:100%!important;table-layout:auto!important;border-collapse:collapse!important;border-spacing:0!important;}
+        .body img,.body svg,.body video,.body iframe,.body canvas{width:auto!important;max-width:100%!important;height:auto!important;}
+        pre,code{white-space:pre-wrap!important;word-break:break-word!important;max-width:100%!important;font-family:inherit;font-size:16px;line-height:1.45;}
+        blockquote{margin:6px 0;padding-left:8px;font-style:italic;}
+        a{color:#000;text-decoration:underline;}
         </style>
         """.trimIndent()
     )
     builder.append("</head><body>")
 
     builder.append("<div class=\"header\">")
-    appendField(builder, "Subject", message.subject)
-    appendField(builder, "From", message.from)
-    if (message.to.isNotBlank()) appendAddressField(builder, "To", message.to)
-    if (message.cc.isNotBlank()) appendAddressField(builder, "Cc", message.cc)
-    appendField(builder, "Date", formatDate(message.date))
+    builder.append("<div class=\"subject\">").append(escapeHtml(message.subject)).append("</div>")
+    builder.append("<table class=\"fields\">")
+    appendMetaRow(builder, "on", formatDate(message.date))
+    appendMetaRow(builder, "from", senderLine(message.from))
+    appendMetaRow(builder, "to", message.to)
+    appendMetaRow(builder, "cc", message.cc)
+    appendMetaRow(builder, "bcc", message.bcc)
+    builder.append("</table>")
     builder.append("</div>")
 
     if (message.attachments.isNotEmpty()) {
-        val attachmentCount = message.attachments.size
         builder.append("<div class=\"attachments\">")
-        builder.append("<div class=\"attach-summary\">")
-            .append(PAPERCLIP_SVG)
-            .append("<span>")
-            .append(attachmentCount)
-            .append(if (attachmentCount == 1) " attachment" else " attachments")
-            .append("</span></div>")
         for ((index, attachment) in message.attachments.withIndex()) {
             builder.append("<div class=\"attach\">")
+            builder.append("<span class=\"fileicon\">").append(PAPERCLIP_SVG).append("</span>")
             builder.append("<span class=\"name\"><a href=\"maildirt://attachment/")
                 .append(index).append("\">")
                 .append(escapeHtml(attachment.name)).append("</a></span>")
@@ -370,24 +442,28 @@ fun renderMessageHtml(message: ParsedMessage, alternativeMime: String? = null): 
         builder.append("</div>")
     }
 
+    builder.append("<div class=\"body\">")
     builder.append(stripDocumentWrapper(body))
+    builder.append("</div>")
     builder.append("</body></html>")
     return builder.toString()
 }
 
-private fun appendField(builder: StringBuilder, label: String, value: String) {
-    builder.append("<div class=\"field\"><span class=\"label\">").append(label).append("</span>")
-    builder.append("<div class=\"value\">")
-        .append(escapeHtml(value).replace("\n", "<br>"))
-        .append("</div></div>")
+/** One label/value row; values keep their line breaks and align under the value column. */
+private fun appendMetaRow(builder: StringBuilder, label: String, value: String) {
+    val lines = value.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) return
+    val text = escapeHtml(lines.joinToString("\n"))
+    builder.append("<tr><td class=\"lbl\">").append(label)
+        .append("</td><td class=\"val\">")
+        .append(text.replace("\n", "<br>"))
+        .append("</td></tr>")
 }
 
-private fun appendAddressField(builder: StringBuilder, label: String, value: String) {
-    builder.append("<div class=\"field\"><span class=\"label\">").append(label).append("</span>")
-    builder.append("<div class=\"value-list\">")
-        .append(escapeHtml(value).replace("\n", "<br>"))
-        .append("</div></div>")
-}
+/** The first formatted sender, preserving `Name <address>`. */
+private fun senderLine(from: String): String =
+    from.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        ?: "(unknown sender)"
 
 private fun rewriteCids(html: String, inline: Map<String, InlineImage>): String {
     if (inline.isEmpty() || !html.contains("cid:", ignoreCase = true)) return html
@@ -425,6 +501,8 @@ private fun stripDocumentWrapper(html: String): String =
 
 private fun sanitizeHtml(html: String): String {
     var result = html
+    result = result.replace(Regex("""(?is)<style.*?</style>"""), "")
+    result = result.replace(Regex("""(?is)<link[^>]*>"""), "")
     result = result.replace(Regex("""(?is)<script.*?</script>"""), "")
     result = result.replace(Regex("""(?is)<iframe.*?</iframe>"""), "")
     result = result.replace(Regex("""(?is)<object.*?</object>"""), "")
@@ -442,10 +520,7 @@ private fun escapeHtml(value: String): String =
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-private fun formatDate(timestamp: Long): String =
-    SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
-        .apply { timeZone = TimeZone.getDefault() }
-        .format(Date(timestamp))
+private fun formatDate(timestamp: Long): String = formatDateTime(timestamp)
 
 internal fun formatSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MB", bytes / 1024.0 / 1024.0)

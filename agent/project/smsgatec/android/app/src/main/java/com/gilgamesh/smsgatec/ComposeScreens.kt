@@ -1,6 +1,7 @@
 package com.gilgamesh.smsgatec
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,8 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,7 +21,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,22 +31,19 @@ import androidx.compose.ui.unit.sp
 fun SettingsScreen(vm: AppViewModel, state: UiState) {
     val palette = LocalEink.current
     val config = state.config
-    var poll by remember(config.pollSeconds) { mutableStateOf(config.pollSeconds.toString()) }
     var reconcile by remember(config.reconcileSeconds) { mutableStateOf(config.reconcileSeconds.toString()) }
     var timeout by remember(config.timeoutSeconds) { mutableStateOf(config.timeoutSeconds.toString()) }
     var error by remember { mutableStateOf("") }
     var accountMenu by remember { mutableStateOf<String?>(null) }
 
     fun commit() {
-        val pollValue = poll.toIntOrNull()
         val reconcileValue = reconcile.toIntOrNull()
         val timeoutValue = timeout.toIntOrNull()
-        if (pollValue == null || reconcileValue == null || timeoutValue == null) {
+        if (reconcileValue == null || timeoutValue == null) {
             error = "Intervals and timeout must be numbers"
             return
         }
         val next = config.copy(
-            pollSeconds = pollValue,
             reconcileSeconds = reconcileValue,
             timeoutSeconds = timeoutValue,
         )
@@ -60,127 +59,56 @@ fun SettingsScreen(vm: AppViewModel, state: UiState) {
         )
         FormError(error)
         EinkScrollColumn(paged = state.config.pagedScrolling, modifier = Modifier.weight(1f)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, top = 4.dp, bottom = 0.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "ACCOUNTS",
-                    color = palette.dim,
-                    fontSize = 10.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                IconAction(R.drawable.ic_add, "Add account") {
-                    vm.openScreen(Screen.AccountEditor(null))
-                }
+            EinkSection("Accounts", addLabel = "Add account") {
+                vm.openScreen(Screen.AccountEditor(null))
             }
             for ((index, account) in state.accounts.withIndex()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { vm.openScreen(Screen.AccountEditor(account.id)) }
-                        .padding(start = 12.dp, top = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                account.name,
-                                color = palette.fg,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (account.id == config.activeAccount) {
-                                Text("  current", color = palette.dim, fontSize = 11.sp)
-                            }
-                        }
-                        Text(
-                            account.server,
-                            color = palette.dim,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box {
-                        IconAction(R.drawable.ic_more_vert, "Account actions") {
-                            accountMenu = account.id
-                        }
-                        DropdownMenu(
-                            expanded = accountMenu == account.id,
-                            onDismissRequest = { accountMenu = null },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Edit", color = palette.fg, fontSize = 16.sp) },
-                                onClick = {
-                                    accountMenu = null
-                                    vm.openScreen(Screen.AccountEditor(account.id))
-                                },
-                            )
-                            if (index > 0) {
-                                DropdownMenuItem(
-                                    text = { Text("Move up", color = palette.fg, fontSize = 16.sp) },
-                                    onClick = {
+                EinkItemRow(
+                    title = account.name,
+                    subtitle = buildString {
+                        append(account.server)
+                        if (account.id == config.activeAccount) append(" · current")
+                    },
+                    onClick = { vm.openScreen(Screen.AccountEditor(account.id)) },
+                    trailing = {
+                        Box {
+                            IconAction(
+                                R.drawable.ic_more_vert,
+                                "Account actions",
+                                width = 36.dp,
+                                height = 36.dp,
+                            ) { accountMenu = account.id }
+                            EinkMenu(
+                                expanded = accountMenu == account.id,
+                                onDismissRequest = { accountMenu = null },
+                            ) {
+                                if (index > 0) {
+                                    EinkMenuItem("Move up") {
                                         accountMenu = null
                                         vm.moveAccount(account.id, -1)
-                                    },
-                                )
-                            }
-                            if (index < state.accounts.lastIndex) {
-                                DropdownMenuItem(
-                                    text = { Text("Move down", color = palette.fg, fontSize = 16.sp) },
-                                    onClick = {
+                                    }
+                                }
+                                if (index < state.accounts.lastIndex) {
+                                    EinkMenuItem("Move down") {
                                         accountMenu = null
                                         vm.moveAccount(account.id, 1)
-                                    },
-                                )
-                            }
-                            if (state.accounts.size > 1) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "Remove",
-                                            color = palette.fg,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    },
-                                    onClick = {
+                                    }
+                                }
+                                if (state.accounts.size > 1) {
+                                    EinkMenuItem("Remove") {
                                         accountMenu = null
                                         error = vm.deleteAccount(account.id) ?: ""
-                                    },
-                                )
+                                    }
+                                }
                             }
                         }
-                    }
-                }
+                    },
+                )
             }
-            Text(
-                "UPDATES",
-                color = palette.dim,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
-            SectionRow(
-                "Update mode",
-                value = if (config.updateMode == "push") "Push" else "Poll",
-                onClick = {
-                    vm.setUpdateMode(if (config.updateMode == "push") "poll" else "push")
-                },
-            )
-            FormField("Poll seconds (15–3600)", poll, { poll = it }, numeric = true)
+            EinkSection("Updates")
             FormField("Reconcile seconds (60–86400)", reconcile, { reconcile = it }, numeric = true)
             FormField("Timeout seconds (3–120)", timeout, { timeout = it }, numeric = true)
-            Text(
-                "APPEARANCE",
-                color = palette.dim,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
+            EinkSection("Appearance")
             SectionRow(
                 "Theme",
                 value = when (config.theme) {
@@ -202,25 +130,13 @@ fun SettingsScreen(vm: AppViewModel, state: UiState) {
                 value = if (config.pagedScrolling) "Paged" else "Smooth",
                 onClick = { vm.togglePagedScrolling() },
             )
+            Spacer(Modifier.height(8.dp))
             Text(
-                "MAINTENANCE",
-                color = palette.dim,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-            )
-            SectionRow("Refresh now", icon = R.drawable.ic_refresh) { vm.syncNow(full = true) }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "${state.messageCount} messages · ${state.contactCount} contacts · v${APP_VERSION}",
-                color = palette.dim,
+                "${state.messageCount} messages · ${state.contactCount} contacts · v${BuildConfig.VERSION_NAME}",
+                color = palette.fg,
                 fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-            Text(
-                "Passwords are encrypted with an Android Keystore key and never stored in config.json.",
-                color = palette.dim,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 4.dp),
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -235,6 +151,7 @@ fun AccountEditorScreen(vm: AppViewModel, state: UiState, id: String?) {
     var server by remember(id) { mutableStateOf(existing?.server ?: "http://") }
     var username by remember(id) { mutableStateOf(existing?.username ?: "") }
     var password by remember(id) { mutableStateOf("") }
+    var showPassword by remember(id) { mutableStateOf(false) }
     var error by remember(id) { mutableStateOf("") }
     var testResult by remember(id) { mutableStateOf("") }
 
@@ -270,32 +187,65 @@ fun AccountEditorScreen(vm: AppViewModel, state: UiState, id: String?) {
             FormField("Server", server, { server = it }, placeholder = "http://127.0.0.1:8080")
             FormField("Username", username, { username = it })
             FormField(
-                "Password", password, { password = it }, secret = true,
+                "Password", password, { password = it }, secret = !showPassword,
                 placeholder = if (existing != null) "Leave blank to keep the current password" else "",
+                trailing = {
+                    Box(
+                        Modifier.size(24.dp).clickable { showPassword = !showPassword },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (showPassword) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
+                            ),
+                            contentDescription = if (showPassword) "Hide password" else "Show password",
+                            tint = palette.fg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
             )
             if (existing != null) {
                 Text(
                     "Leave the password blank to keep the one stored on this device.",
-                    color = palette.dim,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-            SectionRow("Test connection", icon = R.drawable.ic_check) {
-                val candidate = Account(
-                    id = id ?: "test",
-                    name = name, server = server.trim().trimEnd('/'), username = username.trim(),
-                )
-                testResult = "Testing…"
-                vm.testAccount(candidate, password) { result -> testResult = result }
-            }
-            if (testResult.isNotEmpty()) {
-                Text(
-                    testResult,
                     color = palette.fg,
                     fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 4.dp),
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = ScreenPadding, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .border(1.dp, palette.fg)
+                        .clickable {
+                            val candidate = Account(
+                                id = id ?: "test",
+                                name = name,
+                                server = server.trim().trimEnd('/'),
+                                username = username.trim(),
+                            )
+                            testResult = "Testing…"
+                            vm.testAccount(candidate, password) { result -> testResult = result }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("Test connection", color = palette.fg, fontSize = 16.sp)
+                }
+                if (testResult.isNotEmpty()) {
+                    Text(
+                        text = testResult,
+                        color = palette.fg,
+                        fontSize = 13.sp,
+                        fontStyle = FontStyle.Italic,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 8.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(16.dp))
         }

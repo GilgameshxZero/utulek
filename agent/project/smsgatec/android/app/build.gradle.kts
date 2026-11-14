@@ -24,8 +24,8 @@ android {
         applicationId = "com.gilgamesh.smsgatec"
         minSdk = 28
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.3.1"
+        versionCode = 20
+        versionName = "0.3.13"
     }
 
     signingConfigs {
@@ -40,6 +40,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Same key as release so a debug build can replace the installed
+            // release without wiping app state (fast emulator iteration).
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = false
@@ -64,6 +71,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

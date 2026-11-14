@@ -1,13 +1,11 @@
 package com.gilgamesh.maildirt
 
 import android.app.Application
-import android.net.Uri
 import android.os.FileObserver
 import androidx.core.content.FileProvider
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -16,17 +14,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.Properties
-import java.util.TimeZone
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
-import javax.mail.Session
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
-import javax.mail.internet.MimeUtility
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 sealed interface Screen {
     data class Messages(val folderId: String) : Screen
@@ -76,8 +73,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val indexStore = FolderIndexStore(application)
     private val credentialStore = CredentialStore(application)
     private val smtpClient = SmtpClient(credentialStore)
-    private val addressBook = AddressBook(application)
+    private val addressBook = AddressBook(application, indexStore)
     private val searchIndex = SearchIndex(application)
+    private val mediaCache = MediaCache(application)
 
     var composeSeed by mutableStateOf<ComposeSeed?>(null)
         private set
@@ -104,13 +102,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var listState = LazyListState()
         private set
+    /** Kept here so leaving and returning to Settings restores its scroll position. */
+    val settingsScrollState = ScrollState(0)
     var parsed by mutableStateOf<ParsedMessage?>(null)
         private set
     var messageLoading by mutableStateOf(false)
         private set
     var messageError by mutableStateOf<String?>(null)
         private set
-    var remoteImages by mutableStateOf(true)
+    var remoteImages by mutableStateOf(config.loadRemoteImages)
         private set
     var viewAlternative by mutableStateOf<String?>(null)
         private set
@@ -140,6 +140,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var searchLoading by mutableStateOf(false)
         private set
+    /** Set when search is opened so the field takes focus once, not on every return. */
+    var searchFocusRequested by mutableStateOf(false)
+        private set
     private var searchJob: Job? = null
 
     val currentSearchMatch: String?
@@ -151,6 +154,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshFolderId: String? = null
     private var activeFolderId: String? = null
     private var messageJob: Job? = null
+    /** Last few parsed messages / rendered documents, keyed by path-independent stamps. */
+    private val parsedCache = object : LinkedHashMap<String, ParsedMessage>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedMessage>?) =
+            size > 4
+    }
+    private val htmlCache = object : LinkedHashMap<String, String>(6, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) =
+            size > 6
+    }
+    private var parsedKey: String? = null
     private var watchRefreshJob: Job? = null
     private var pollJob: Job? = null
     private val folderObservers = mutableListOf<FileObserver>()
@@ -158,8 +171,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingMessagePath: String? = null
 
     init {
+        mediaCache.applyLimit(config.imageCacheMb.coerceIn(0, 4096) * MIB)
         val initialId = config.selectedFolderId?.takeIf { folder(it) != null }
-            ?: config.folders.firstOrNull { it.role == FolderRole.INBOX }?.id
             ?: config.folders.firstOrNull()?.id
             ?: ""
         if (initialId.isNotEmpty()) {
@@ -171,6 +184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (screen is Screen.Messages) refreshFolder()
         viewModelScope.launch(Dispatchers.IO) {
             searchIndex.pruneFolders(config.folders.map { it.path }.toSet())
+            mimeReader.pruneCaches()
         }
     }
 
@@ -179,14 +193,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun folder(id: String): MaildirFolder? = config.folders.firstOrNull { it.id == id }
 
     fun archiveFolder(): MaildirFolder? =
-        config.folders.firstOrNull { it.role == FolderRole.ARCHIVE }
+        config.folders.firstOrNull { it.hasRole(FolderRole.ARCHIVE) }
+
+    /** Sent copies go to the SENT-role maildir only. */
+    fun sentFolder(): MaildirFolder? =
+        config.folders.firstOrNull { it.hasRole(FolderRole.SENT) }
+
+    fun folderForRole(role: FolderRole): MaildirFolder? =
+        config.folders.firstOrNull { it.hasRole(role) }
+
+    /**
+     * Roles are unique: assigning one to a maildir removes it from any other maildir.
+     * A maildir can still hold several roles (archive + sent).
+     */
+    fun setRole(role: FolderRole, folderId: String?) {
+        if (role == FolderRole.OTHER) return
+        val updated = config.folders.map { folder ->
+            val roles = folder.allRoles - role
+            folder.withRoles(if (folder.id == folderId) roles + role else roles)
+        }
+        save(config.copy(folders = updated))
+    }
 
     private fun storeFor(folder: MaildirFolder) = MaildirFolderStore(folder, indexStore)
 
     private fun messagesScreen(): Screen {
         val id = activeFolderId?.takeIf { folder(it) != null }
             ?: config.selectedFolderId?.takeIf { folder(it) != null }
-            ?: config.folders.firstOrNull { it.role == FolderRole.INBOX }?.id
             ?: config.folders.firstOrNull()?.id
             ?: ""
         return Screen.Messages(id)
@@ -260,7 +293,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openFromNotification(folderId: String?, folderRole: String?, relativePath: String) {
         val folder = folderId?.let { folder(it) }
-            ?: folderRole?.let { role -> config.folders.firstOrNull { it.role.name == role } }
+            ?: folderRole?.let { role ->
+                config.folders.firstOrNull { folder ->
+                    runCatching { folder.hasRole(FolderRole.valueOf(role)) }.getOrDefault(false)
+                }
+            }
             ?: return
         clearSearch()
         selection = emptySet()
@@ -336,7 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        if (folder.role == FolderRole.POSTPONED) {
+        if (folder.hasRole(FolderRole.POSTPONED)) {
             openDraft(folderId, relativePath)
             return
         }
@@ -347,17 +384,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         parsed = null
         messageError = null
         messageLoading = true
-        remoteImages = true
         viewAlternative = null
         showSource = false
         rawSource = null
         messageJob?.cancel()
+        val contentKey = "${folder.id}|${entry.size}|${entry.date}|${entry.fromAddress.hashCode()}"
+        parsedKey = contentKey
         messageJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val store = storeFor(folder)
                     val cacheKey = "${folderId.hashCode()}_${relativePath.hashCode()}"
-                    val message = mimeReader.parse(store.fileFor(entry.relativePath), cacheKey)
+                    val cached = synchronized(parsedCache) { parsedCache[contentKey] }
+                    val message = cached ?: run {
+                        val fresh = mimeReader.parse(store.fileFor(entry.relativePath), cacheKey)
+                        val inlineBytes = fresh.inlineImages.values.sumOf { it.bytes.size }
+                        if (inlineBytes <= 8 * 1024 * 1024) {
+                            synchronized(parsedCache) { parsedCache[contentKey] = fresh }
+                        }
+                        fresh
+                    }
                     val updated = if (entry.unread) {
                         runCatching { store.setSeen(entry, true) }.getOrNull()
                     } else {
@@ -402,11 +448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             calendarReplyError = "Choose a sender identity"
             return
         }
-        val recordFolder = config.folders.firstOrNull { it.role == FolderRole.ARCHIVE }
-        if (recordFolder == null) {
-            calendarReplyError = "No archive maildir configured for sent copies"
-            return
-        }
+        val recordFolder = sentFolder()
 
         calendarReplySending = true
         calendarReplyError = null
@@ -421,10 +463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         calendar = calendar,
                     )
                     smtpClient.send(identity, message)
-                    storeFor(recordFolder).append(MailComposer.toBytes(message), "S")
-                        ?: throw IllegalStateException(
-                            "Sent, but could not save a copy to ${recordFolder.displayName}",
-                        )
+                    recordFolder?.let { folder -> recordSentCopy(folder, message) }
                 }
             }
             calendarReplySending = false
@@ -438,11 +477,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateRemoteImages(enabled: Boolean) {        remoteImages = enabled
+    fun updateRemoteImages(enabled: Boolean) {
+        remoteImages = enabled
+        save(config.copy(loadRemoteImages = enabled))
+    }
+
+    fun setImageCacheMb(megabytes: Int) {
+        val clamped = megabytes.coerceIn(0, 4096)
+        save(config.copy(imageCacheMb = clamped))
+        mediaCache.applyLimit(clamped * MIB)
+    }
+
+    fun imageCacheBytes(): Long = mediaCache.sizeBytes()
+
+    fun clearImageCache() {
+        mediaCache.clear()
+        mimeReader.clearCaches()
+        synchronized(parsedCache) { parsedCache.clear() }
+        synchronized(htmlCache) { htmlCache.clear() }
+    }
+
+    /** Returns bytes + mime for a remote image, serving from the LRU disk cache. */
+    fun loadRemoteImage(url: String): Pair<ByteArray, String>? {
+        if (!url.startsWith("http", ignoreCase = true)) return null
+        mediaCache.get(url)?.let { return it.bytes to it.mimeType }
+        val fetched = runCatching { fetchImage(url) }.getOrNull() ?: return null
+        mediaCache.put(url, fetched.first, fetched.second)
+        return fetched
+    }
+
+    private fun fetchImage(url: String): Pair<ByteArray, String> {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", "maildirt")
+        }
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            val declared = connection.contentLengthLong
+            if (declared > MAX_IMAGE_BYTES) throw IOException("Image is too large")
+            val mime = connection.contentType?.substringBefore(';')?.trim().orEmpty()
+                .ifBlank { "application/octet-stream" }
+            val bytes = connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val chunk = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_IMAGE_BYTES) throw IOException("Image is too large")
+                    out.write(chunk, 0, read)
+                }
+                out.toByteArray()
+            }
+            return bytes to mime
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private companion object {
+        const val MIB = 1024L * 1024L
+        const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
     }
 
     fun setPagedScrolling(enabled: Boolean) {
         save(config.copy(pagedScrolling = enabled))
+    }
+
+    /** Render once per message/alternative/source combination. */
+    fun renderHtml(
+        message: ParsedMessage?,
+        alternative: String?,
+        source: Boolean,
+        rawSource: String?,
+    ): String? {
+        val key = "${parsedKey.orEmpty()}|$alternative|$source"
+        synchronized(htmlCache) { htmlCache[key]?.let { return it } }
+        val html = if (source) {
+            rawSource?.let { renderSourceHtml(it) }
+        } else {
+            message?.let { renderMessageHtml(it, alternative) }
+        } ?: return null
+        synchronized(htmlCache) { htmlCache[key] = html }
+        return html
     }
 
     fun chooseAlternative(mimeType: String?) {
@@ -499,7 +621,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val folderId = (screen as? Screen.Message)?.folderId ?: return
         val sourceFolder = folder(folderId) ?: return
         val entry = currentEntry ?: return
-        if (sourceFolder.role == FolderRole.ARCHIVE || actionInProgress) return
+        if (sourceFolder.hasRole(FolderRole.ARCHIVE) || actionInProgress) return
 
         val archive = archiveFolder()
         if (archive == null) {
@@ -529,7 +651,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCurrent() {
         val folderId = (screen as? Screen.Message)?.folderId ?: return
         val folder = folder(folderId) ?: return
-        if (folder.role != FolderRole.ARCHIVE || actionInProgress) return
+        if (!folder.hasRole(FolderRole.ARCHIVE) || actionInProgress) return
         val entry = currentEntry ?: return
 
         actionInProgress = true
@@ -601,13 +723,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (entries.isEmpty() || actionInProgress) return
         actionInProgress = true
         viewModelScope.launch {
-            val count = withContext(Dispatchers.IO) {
+            val changes = withContext(Dispatchers.IO) {
                 val store = storeFor(folder)
-                entries.count { store.setSeen(it, seen) != null }
+                val newPaths = HashMap<String, String>()
+                var changed = 0
+                for (entry in entries) {
+                    val updated = store.setSeen(entry, seen) ?: continue
+                    if (updated.relativePath != entry.relativePath) {
+                        newPaths[entry.relativePath] = updated.relativePath
+                    }
+                    if (updated.flags != entry.flags) changed++
+                }
+                changed to newPaths
             }
+            val (count, newPaths) = changes
             actionInProgress = false
-            selection = emptySet()
-            clearSearch()
+            // Keep the selection; flag changes only rewrite the filename suffix.
+            selection = selection.mapTo(HashSet()) { newPaths[it] ?: it }
             toast = when {
                 count == 0 -> "No messages changed"
                 seen -> "$count marked read"
@@ -620,7 +752,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun archiveSelected() {
         val folderId = (screen as? Screen.Messages)?.folderId ?: return
         val sourceFolder = folder(folderId) ?: return
-        if (sourceFolder.role == FolderRole.ARCHIVE || actionInProgress) return
+        if (sourceFolder.hasRole(FolderRole.ARCHIVE) || actionInProgress) return
         val archive = archiveFolder()
         if (archive == null) {
             toast = "No archive maildir configured"
@@ -646,7 +778,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSelected() {
         val folderId = (screen as? Screen.Messages)?.folderId ?: return
         val folder = folder(folderId) ?: return
-        if (folder.role != FolderRole.ARCHIVE || actionInProgress) return
+        if (!folder.hasRole(FolderRole.ARCHIVE) || actionInProgress) return
         val entries = selectedEntries()
         if (entries.isEmpty()) return
         actionInProgress = true
@@ -690,8 +822,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun beginSearch() {
         searchActive = true
+        searchFocusRequested = true
         searchQuery = ""
         searchMatchIndex = -1
+    }
+
+    fun consumeSearchFocus() {
+        searchFocusRequested = false
     }
 
     fun updateSearchQuery(query: String) {
@@ -728,10 +865,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchLoading = true
         searchJob = viewModelScope.launch {
             val start = if (searchMatchIndex < 0) 0 else searchMatchIndex + 1
-            val index = findMatch(start, 1, wrap = true)
-            searchMatchIndex = index
+            val index = findMatch(start, 1, wrap = false)
             searchLoading = false
-            if (index >= 0) scrollToSearchMatch() else toast = "No match"
+            if (index >= 0) {
+                searchMatchIndex = index
+                scrollToSearchMatch()
+            } else {
+                toast = "End of search"
+            }
         }
     }
 
@@ -741,10 +882,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchLoading = true
         searchJob = viewModelScope.launch {
             val start = if (searchMatchIndex < 0) messages.lastIndex else searchMatchIndex - 1
-            val index = findMatch(start, -1, wrap = true)
-            searchMatchIndex = index
+            val index = findMatch(start, -1, wrap = false)
             searchLoading = false
-            if (index >= 0) scrollToSearchMatch() else toast = "No match"
+            if (index >= 0) {
+                searchMatchIndex = index
+                scrollToSearchMatch()
+            } else {
+                toast = "Start of search"
+            }
         }
     }
 
@@ -777,10 +922,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val includeBody = searchBody
         val snapshot = messages
         val matches = withContext(Dispatchers.IO) {
-            searchIndex.sync(folder, snapshot)
+            searchIndex.sync(folder, snapshot, includeBody)
             searchIndex.search(folder, needle, includeBody)
         }
         if (matches.isEmpty()) return -1
+        if (!wrap && fromIndex !in snapshot.indices) return -1
 
         var index = fromIndex.coerceIn(0, total - 1)
         var scanned = 0
@@ -919,6 +1065,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setNotifyPollSeconds(seconds: Int) {
         val clamped = seconds.coerceIn(30, 86_400)
+        if (clamped == config.notifyPollSeconds) return
         save(config.copy(notifyPollSeconds = clamped))
         MailNotificationService.start(getApplication())
     }
@@ -1071,6 +1218,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         saveNavigation()
     }
 
+    private fun recordSentCopy(folder: MaildirFolder, message: MimeMessage) {
+        storeFor(folder).append(MailComposer.toBytes(message), "S")
+            ?: throw IllegalStateException(
+                "Sent, but could not save a copy to ${folder.displayName}",
+            )
+    }
+
     fun sendCompose(fields: ComposeFields, attachments: List<OutgoingAttachment>) {
         if (sending) return
         val seed = composeSeed ?: return
@@ -1090,11 +1244,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             composeError = "Add at least one recipient"
             return
         }
-        val recordFolder = config.folders.firstOrNull { it.role == FolderRole.ARCHIVE }
-        if (recordFolder == null) {
-            composeError = "No archive maildir configured for sent copies"
-            return
-        }
+        val recordFolder = sentFolder()
 
         sending = true
         composeError = null
@@ -1115,12 +1265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val message = MailComposer.build(getApplication(), mail)
                     smtpClient.send(identity, message)
-                    val copied = storeFor(recordFolder).append(MailComposer.toBytes(message), "S")
-                    if (copied == null) {
-                        throw IllegalStateException(
-                            "Sent, but could not save a copy to ${recordFolder.displayName}",
-                        )
-                    }
+                    recordFolder?.let { folder -> recordSentCopy(folder, message) }
                     seed.draftPath?.let { path ->
                         seed.draftFolderId?.let { id ->
                             folder(id)?.let { storeFor(it).deletePath(path) }
@@ -1154,7 +1299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             composeError = "Choose a sender identity"
             return
         }
-        val draftsFolder = config.folders.firstOrNull { it.role == FolderRole.POSTPONED }
+        val draftsFolder = config.folders.firstOrNull { it.hasRole(FolderRole.POSTPONED) }
         if (draftsFolder == null) {
             composeError = "No Postponed maildir configured"
             return
@@ -1354,17 +1499,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selection = emptySet()
             return true
         }
-        if (searchActive) {
-            clearSearch()
-            return true
-        }
         return when (val current = screen) {
             Screen.Settings -> {
                 screen = messagesScreen()
                 saveNavigation()
                 true
             }
-            is Screen.Messages -> false
+            is Screen.Messages -> {
+                if (searchActive) {
+                    clearSearch()
+                    true
+                } else {
+                    false
+                }
+            }
             is Screen.Message -> {
                 screen = Screen.Messages(current.folderId)
                 saveNavigation()
@@ -1415,42 +1563,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addFolder(path: String, role: FolderRole): String? {
+    fun addFolder(path: String, notifyOnNew: Boolean): String? {
         val validation = validatePath(path, null)
         if (validation != null) return validation
         val root = canonical(path)
-
         val id = UUID.randomUUID().toString()
-        var folders = config.folders
-        if (role == FolderRole.INBOX || role == FolderRole.ARCHIVE) {
-            folders = folders.map {
-                if (it.role == role) it.copy(role = FolderRole.OTHER) else it
-            }
-        }
-        folders = folders + MaildirFolder(id = id, path = root.path, role = role)
-        save(config.copy(folders = folders))
+        val folder = MaildirFolder(id = id, path = root.path, notifyOnNew = notifyOnNew)
+        save(config.copy(folders = config.folders + folder))
+        MailNotificationService.start(getApplication())
+        refreshAddressBook()
         return null
     }
 
-    fun updateFolder(id: String, path: String, role: FolderRole): String? {
-        if (config.folders.none { it.id == id }) return "Maildir not found"
+    fun updateFolder(id: String, path: String, notifyOnNew: Boolean): String? {
+        val existing = config.folders.firstOrNull { it.id == id } ?: return "Maildir not found"
         val validation = validatePath(path, id)
         if (validation != null) return validation
         val root = canonical(path)
-
-        var folders = config.folders.map {
-            if (it.id == id) it.copy(path = root.path, role = role) else it
-        }
-        if (role == FolderRole.INBOX || role == FolderRole.ARCHIVE) {
-            folders = folders.map {
-                if (it.id != id && it.role == role) it.copy(role = FolderRole.OTHER) else it
-            }
+        val folders = config.folders.map {
+            if (it.id == id) it.copy(path = root.path, notifyOnNew = notifyOnNew) else it
         }
         save(config.copy(folders = folders))
+        if (existing.path != root.path) {
+            indexStore.remove(existing.path)
+            viewModelScope.launch(Dispatchers.IO) {
+                searchIndex.pruneFolders(config.folders.map { it.path }.toSet())
+            }
+        }
+        MailNotificationService.start(getApplication())
+        refreshAddressBook()
         return null
     }
 
     fun removeFolder(id: String) {
+        val removedPath = config.folders.firstOrNull { it.id == id }?.path
         val updated = config.copy(folders = config.folders.filterNot { it.id == id })
         if (updated.selectedFolderId == id) {
             save(updated.copy(selectedFolderId = null))
@@ -1459,6 +1605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             searchIndex.pruneFolders(config.folders.map { it.path }.toSet())
+            mimeReader.pruneCaches()
         }
     }
 

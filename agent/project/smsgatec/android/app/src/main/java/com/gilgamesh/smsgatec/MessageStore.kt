@@ -22,11 +22,15 @@ private class StoreDb(context: Context, name: String) : SQLiteOpenHelper(context
 class MessageStore(context: Context, private val cacheEnabled: Boolean, name: String = "messages.db") {
     private val records = LinkedHashMap<String, Message>()
     private var db: StoreDb? = null
-    val mediaDir: File = File(context.filesDir, "media").apply { mkdirs() }
+    private var snapshot: List<Message>? = null
+    private val mediaDir: File = File(context.filesDir, "media").apply { mkdirs() }
+    @Volatile
     var revision: Long = 0
         private set
 
     init {
+        // A crash between writing and renaming a media file leaves a temp copy.
+        mediaDir.listFiles { file -> file.name.endsWith(".tmp") }?.forEach { it.delete() }
         if (cacheEnabled) {
             val helper = StoreDb(context, name)
             db = helper
@@ -48,10 +52,7 @@ class MessageStore(context: Context, private val cacheEnabled: Boolean, name: St
     }
 
     @Synchronized
-    fun all(): List<Message> = records.values.toList()
-
-    @Synchronized
-    fun get(key: String): Message? = records[key]
+    fun all(): List<Message> = snapshot ?: records.values.toList().also { snapshot = it }
 
     @Synchronized
     fun size(): Int = records.size
@@ -84,6 +85,7 @@ class MessageStore(context: Context, private val cacheEnabled: Boolean, name: St
             }
         }
         for (m in changed) records[m.key] = m
+        snapshot = null
         revision++
         return changed.size
     }
@@ -92,6 +94,7 @@ class MessageStore(context: Context, private val cacheEnabled: Boolean, name: St
     fun delete(key: String) {
         if (records.remove(key) == null) return
         db?.writableDatabase?.delete("messages", "key = ?", arrayOf(key))
+        snapshot = null
         revision++
     }
 
@@ -113,6 +116,7 @@ class MessageStore(context: Context, private val cacheEnabled: Boolean, name: St
             }
         }
         for (key in removed) records.remove(key)
+        snapshot = null
         revision++
     }
 
@@ -123,9 +127,11 @@ class MessageStore(context: Context, private val cacheEnabled: Boolean, name: St
     }
 
     fun storeMedia(part: Attachment, data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(data)
-        val hash = digest.joinToString("") { "%02x".format(it) }
-        val name = hash + "-" + safeName(part.name, part.contentType)
+        val hash = MessageDigest.getInstance("SHA-256").digest(data).hex()
+        // Content-addressed name: the same bytes with the same extension share
+        // one file even when the gateway reports a different original name.
+        val extension = safeName(part.name, part.contentType).substringAfterLast('.', "")
+        val name = if (extension.isEmpty()) hash else "$hash.$extension"
         val file = File(mediaDir, name)
         if (!file.exists()) {
             val temp = File(mediaDir, name + ".tmp")

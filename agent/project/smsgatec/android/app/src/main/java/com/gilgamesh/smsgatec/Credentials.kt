@@ -19,8 +19,10 @@ import javax.crypto.spec.GCMParameterSpec
 class CredentialStore(context: Context) {
     private val file = File(context.filesDir, "credentials.enc")
     private val alias = "smsgatec-credentials"
+    private val secretKey: SecretKey by lazy { loadOrCreateKey() }
+    private var encryptedCache: MutableMap<String, String>? = null
 
-    private fun key(): SecretKey {
+    private fun loadOrCreateKey(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -38,22 +40,30 @@ class CredentialStore(context: Context) {
     }
 
     private fun loadAll(): MutableMap<String, String> {
-        if (!file.exists()) return mutableMapOf()
-        return try {
-            json.decodeFromString<Map<String, String>>(file.readText()).toMutableMap()
-        } catch (e: Exception) {
+        encryptedCache?.let { return it }
+        val values = if (!file.exists()) {
             mutableMapOf()
+        } else {
+            try {
+                json.decodeFromString<Map<String, String>>(file.readText()).toMutableMap()
+            } catch (e: Exception) {
+                mutableMapOf()
+            }
         }
+        encryptedCache = values
+        return values
     }
 
     private fun saveAll(values: Map<String, String>) {
         file.parentFile?.mkdirs()
+        val text = json.encodeToString(values)
         val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeText(json.encodeToString(values))
+        temp.writeText(text)
         if (!temp.renameTo(file)) {
-            file.writeText(temp.readText())
+            file.writeText(text)
             temp.delete()
         }
+        encryptedCache = values.toMutableMap()
     }
 
     @Synchronized
@@ -64,7 +74,7 @@ class CredentialStore(context: Context) {
             val iv = raw.copyOfRange(0, 12)
             val body = raw.copyOfRange(12, raw.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
             String(cipher.doFinal(body), Charsets.UTF_8)
         } catch (e: Exception) {
             null
@@ -74,7 +84,7 @@ class CredentialStore(context: Context) {
     @Synchronized
     fun set(id: String, secret: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val body = cipher.doFinal(secret.toByteArray(Charsets.UTF_8))
         val raw = cipher.iv + body
         val values = loadAll()

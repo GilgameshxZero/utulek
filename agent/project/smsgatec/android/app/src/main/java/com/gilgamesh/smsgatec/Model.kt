@@ -1,7 +1,7 @@
 package com.gilgamesh.smsgatec
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -9,8 +9,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Base64
-
-const val APP_VERSION = "0.3.1"
 
 val json = Json {
     ignoreUnknownKeys = true
@@ -31,9 +29,7 @@ data class Account(
 data class Config(
     val accounts: List<Account> = emptyList(),
     val activeAccount: String = "",
-    val updateMode: String = "push",
     val reconcileSeconds: Int = 3600,
-    val pollSeconds: Int = 60,
     val timeoutSeconds: Int = 20,
     val cacheEnabled: Boolean = true,
     val theme: String = "auto",
@@ -53,9 +49,7 @@ data class Config(
                 url.userInfo != null || url.query != null || url.fragment != null
             ) return "Use an HTTP(S) server address with credentials in their own fields"
         }
-        if (updateMode !in setOf("push", "poll")) return "Update mode must be push or poll"
         if (reconcileSeconds !in 60..86400) return "Reconcile must be 60 to 86400 seconds"
-        if (pollSeconds !in 15..3600) return "Poll must be 15 to 3600 seconds"
         if (timeoutSeconds !in 3..120) return "Timeout must be 3 to 120 seconds"
         if (theme !in setOf("auto", "light", "dark")) return "Theme must be auto, light, or dark"
         return null
@@ -87,21 +81,37 @@ data class Message(
     val participants: List<String> = emptyList(),
     val sender: String = "",
 ) {
+    // Parsed once per record instead of on every sort/label/row lookup.
+    @Transient
+    private val stampValue: Instant? = try { Instant.parse(timestamp) } catch (e: Exception) { null }
     val key: String get() = "$direction:$id:$number"
     val conversationKey: String get() = groupId.ifEmpty { number }
     val isGroup: Boolean get() = groupId.isNotEmpty()
-    fun stamp(): Instant? = try { Instant.parse(timestamp) } catch (e: Exception) { null }
+    fun stamp(): Instant? = stampValue
     fun dateLabel(): String {
-        val s = stamp() ?: return "date unknown"
-        return DATE_FORMAT.format(s.atZone(ZoneId.systemDefault()))
+        val s = stampValue ?: return "date unknown"
+        return DateStampFormat.format(s.atZone(ZoneId.systemDefault()))
     }
 }
 
-private val DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
+val DateStampFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
 
-data class Contact(val name: String, val kind: String = "")
+data class Contact(val name: String)
 
 private val PHONE = Regex("^\\+[1-9][0-9]{6,14}$")
+
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+/** Lowercase hex without the per-byte formatting cost of String.format. */
+fun ByteArray.hex(): String {
+    val out = CharArray(size * 2)
+    for (i in indices) {
+        val value = this[i].toInt() and 0xff
+        out[i * 2] = HEX_DIGITS[value ushr 4]
+        out[i * 2 + 1] = HEX_DIGITS[value and 0x0f]
+    }
+    return String(out)
+}
 
 fun digits(value: String): String = value.filter { it in '0'..'9' }
 
@@ -120,6 +130,9 @@ fun recipient(value: String): String? {
 }
 
 fun cleanText(value: String): String = value.filter { it == '\n' || it == '\t' || !it.isISOControl() }
+
+/** Compact kilobyte label used by every attachment surface. */
+fun sizeLabel(size: Long): String = "${(size + 1023) / 1024} KB"
 
 fun safeName(name: String, contentType: String): String {
     var n = name.replace('\\', '_').substringAfterLast('/').substringAfterLast('\\')
@@ -174,7 +187,7 @@ fun mergeMessage(old: Message, next: Message): Message {
     if (next.groupName.isEmpty()) m = m.copy(groupName = old.groupName)
     if (next.participants.isEmpty()) m = m.copy(participants = old.participants)
     if (next.sender.isEmpty()) m = m.copy(sender = old.sender)
-    if (m.media.isEmpty()) return m.copy(media = emptyList())
+    if (m.media.isEmpty()) return m
     val media = m.media.map { part ->
         val match = old.media.firstOrNull {
             it.partId == part.partId && it.name == part.name && it.contentType == part.contentType
@@ -348,19 +361,20 @@ data class Health(
     val number: String = "",
 )
 
-fun List<Message>.sortedForThread(): List<Message> = sortedWith(
+val ThreadOrder: Comparator<Message> =
     compareBy<Message> { it.stamp() ?: Instant.EPOCH }.thenBy { it.key }
-)
 
 fun latestByConversation(records: Collection<Message>): Map<String, Message> {
     val latest = mutableMapOf<String, Message>()
+    val stamps = HashMap<String, Instant>()
     for (m in records) {
         val key = m.conversationKey
-        val old = latest[key]
         val stamp = m.stamp() ?: Instant.EPOCH
-        val oldStamp = old?.stamp() ?: Instant.EPOCH
+        val old = latest[key]
+        val oldStamp = stamps[key] ?: Instant.EPOCH
         if (old == null || stamp.isAfter(oldStamp) || (stamp == oldStamp && m.key > old.key)) {
             latest[key] = m
+            stamps[key] = stamp
         }
     }
     return latest
@@ -369,11 +383,8 @@ fun latestByConversation(records: Collection<Message>): Map<String, Message> {
 /** Stable key for a group before the gateway assigns a group ID. */
 fun localGroupKey(numbers: List<String>): String {
     val normalized = participantKey(numbers)
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(normalized.toByteArray())
-        .take(8)
-        .joinToString("") { "%02x".format(it) }
-    return "local:$digest"
+    val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+    return "local:" + digest.copyOf(8).hex()
 }
 
 fun participantKey(numbers: List<String>): String =

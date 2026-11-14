@@ -15,24 +15,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,13 +49,26 @@ fun SmsgatecApp(
     onSaveAttachment: (String) -> Unit,
 ) {
     val palette = LocalEink.current
+    val screenStates = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize().background(palette.bg)) {
         when (val screen = state.screen) {
-            Screen.Conversations -> ConversationsScreen(vm, state)
-            is Screen.Thread -> ThreadScreen(vm, state, screen, onPickAttachment)
-            is Screen.AttachmentView -> AttachmentScreen(vm, state, onSaveAttachment)
-            Screen.Settings -> SettingsScreen(vm, state)
-            is Screen.AccountEditor -> AccountEditorScreen(vm, state, screen.id)
+            Screen.Conversations -> screenStates.SaveableStateProvider("conversations") {
+                ConversationsScreen(vm, state)
+            }
+            is Screen.Thread -> screenStates.SaveableStateProvider("thread:${screen.number}") {
+                ThreadScreen(vm, state, screen, onPickAttachment)
+            }
+            is Screen.AttachmentView -> screenStates.SaveableStateProvider(
+                "attachment:${screen.messageKey}:${screen.partIndex}",
+            ) {
+                AttachmentScreen(vm, state, onSaveAttachment)
+            }
+            Screen.Settings -> screenStates.SaveableStateProvider("settings") {
+                SettingsScreen(vm, state)
+            }
+            is Screen.AccountEditor -> screenStates.SaveableStateProvider("account:${screen.id}") {
+                AccountEditorScreen(vm, state, screen.id)
+            }
         }
     }
 }
@@ -63,6 +78,16 @@ private fun ConversationsScreen(vm: AppViewModel, state: UiState) {
     val palette = LocalEink.current
     var accountMenu by remember { mutableStateOf(false) }
     var actionsMenu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    var preSearchIndex by rememberSaveable { mutableIntStateOf(0) }
+    var preSearchOffset by rememberSaveable { mutableIntStateOf(0) }
+    var wasSearching by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.searching) {
+        if (wasSearching && !state.searching) {
+            listState.scrollToItem(preSearchIndex, preSearchOffset)
+        }
+        wasSearching = state.searching
+    }
     Column(Modifier.fillMaxSize()) {
         if (state.searching) {
             SearchTopBar(state.query, vm::setQuery, vm::clearSearch)
@@ -75,28 +100,22 @@ private fun ConversationsScreen(vm: AppViewModel, state: UiState) {
                     null
                 },
                 actions = listOf(
-                    TopAction(R.drawable.ic_search, "Search") { vm.toggleSearch() },
+                    TopAction(R.drawable.ic_search, "Search") {
+                        // Remember the unfiltered position before search narrows the list.
+                        preSearchIndex = listState.firstVisibleItemIndex
+                        preSearchOffset = listState.firstVisibleItemScrollOffset
+                        vm.toggleSearch()
+                    },
                     TopAction(R.drawable.ic_add, "New message") { vm.openNewThread() },
                 ),
                 titleMenu = {
-                    DropdownMenu(
+                    EinkMenu(
                         expanded = accountMenu,
                         onDismissRequest = { accountMenu = false },
                     ) {
                         for (account in state.accounts) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        account.name,
-                                        color = palette.fg,
-                                        fontSize = 16.sp,
-                                        fontWeight = if (account.id == state.config.activeAccount) {
-                                            FontWeight.SemiBold
-                                        } else {
-                                            FontWeight.Normal
-                                        },
-                                    )
-                                },
+                            EinkMenuItem(
+                                text = account.name,
                                 trailingIcon = if (account.id == state.config.activeAccount) {
                                     {
                                         Icon(
@@ -120,24 +139,18 @@ private fun ConversationsScreen(vm: AppViewModel, state: UiState) {
                 trailing = {
                     Box {
                         IconAction(R.drawable.ic_more_vert, "More") { actionsMenu = true }
-                        DropdownMenu(
+                        EinkMenu(
                             expanded = actionsMenu,
                             onDismissRequest = { actionsMenu = false },
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Refresh", color = palette.fg, fontSize = 16.sp) },
-                                onClick = {
-                                    actionsMenu = false
-                                    vm.syncNow(full = true)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Settings", color = palette.fg, fontSize = 16.sp) },
-                                onClick = {
-                                    actionsMenu = false
-                                    vm.openScreen(Screen.Settings)
-                                },
-                            )
+                            EinkMenuItem("Refresh") {
+                                actionsMenu = false
+                                vm.syncNow(full = true)
+                            }
+                            EinkMenuItem("Settings") {
+                                actionsMenu = false
+                                vm.openScreen(Screen.Settings)
+                            }
                         }
                     }
                 },
@@ -153,11 +166,13 @@ private fun ConversationsScreen(vm: AppViewModel, state: UiState) {
                 EinkList(
                     entries = state.threads,
                     paged = state.config.pagedScrolling,
+                    state = listState,
                     empty = if (state.searching && state.query.isNotEmpty()) {
                         "No conversations match this search."
                     } else {
                         "No messages yet. Refresh to read the gateway history."
                     },
+                    itemKey = { it.number },
                 ) { row ->
                     ConversationRow(row) { vm.openThread(row.number) }
                 }
@@ -174,42 +189,50 @@ private fun ConversationRow(row: ThreadRow, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = ScreenPadding, vertical = 4.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = row.name,
                 color = palette.fg,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(8.dp))
-            Text(row.time, color = palette.dim, fontSize = 11.sp)
+            Spacer(Modifier.width(4.dp))
+            Text(row.time, color = palette.fg, fontSize = 11.sp, fontStyle = FontStyle.Italic)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (row.hasMedia) {
                 Icon(
                     painter = painterResource(R.drawable.ic_attachment),
                     contentDescription = "Attachment",
-                    tint = palette.dim,
+                    tint = palette.fg,
                     modifier = Modifier.size(13.dp),
                 )
-                Spacer(Modifier.width(3.dp))
+                Spacer(Modifier.width(4.dp))
             }
             Text(
                 text = row.snippet,
-                color = palette.dim,
+                color = palette.fg,
                 fontSize = 13.sp,
+                lineHeight = 18.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (row.state.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                Text(row.state, color = palette.dim, fontSize = 10.sp, maxLines = 1)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    row.state,
+                    color = palette.fg,
+                    fontSize = 11.sp,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -249,7 +272,8 @@ private fun ThreadScreen(
                 } else {
                     "No messages yet."
                 },
-                scrollToEnd = true,
+                scrollToEndRequest = state.threadScrollRequest,
+                itemKey = { it.key },
             ) { message ->
                 MessageBlock(message, state.currentName, nameMap) { index ->
                     vm.openAttachment(message.key, index)
@@ -257,7 +281,7 @@ private fun ThreadScreen(
             }
         }
         if (!state.searching) {
-            InlineComposer(vm, state, screen, onPickAttachment)
+            InlineComposer(vm, state, screen, nameMap, onPickAttachment)
         }
     }
 }
@@ -267,52 +291,50 @@ private fun InlineComposer(
     vm: AppViewModel,
     state: UiState,
     screen: Screen.Thread,
+    nameMap: Map<String, String>,
     onPickAttachment: () -> Unit,
 ) {
     val palette = LocalEink.current
     val compose = state.compose
-    val nameMap = remember(state.contactRows) {
-        state.contactRows.associate { it.number to it.name }
-    }
-    val suggestionQuery = compose.number.lowercase()
-    val suggestions = if (screen.newThread && compose.number.isNotBlank() && recipient(compose.number) == null) {
-        val qDigits = digits(suggestionQuery)
-        state.contactRows.filter {
-            it.name.lowercase().contains(suggestionQuery) ||
-                (qDigits.isNotEmpty() && digits(it.number).contains(qDigits))
-        }.take(5)
-    } else {
-        emptyList()
+    val suggestions = remember(screen.newThread, compose.number, state.contactRows) {
+        if (screen.newThread && compose.number.isNotBlank() && recipient(compose.number) == null) {
+            val query = compose.number.lowercase()
+            val qDigits = digits(query)
+            state.contactRows.filter {
+                it.name.lowercase().contains(query) ||
+                    (qDigits.isNotEmpty() && digits(it.number).contains(qDigits))
+            }.take(5)
+        } else {
+            emptyList()
+        }
     }
     Column(
         Modifier
             .fillMaxWidth()
             .background(palette.bg)
-            .drawBehind {
-                if (size.height > 0f) {
-                    drawLine(palette.dim, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1f)
-                }
-            }
     ) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.fg))
         FormError(compose.error)
         if (compose.sending) {
             Text(
                 "Sending…",
-                color = palette.dim,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                color = palette.fg,
+                fontSize = 13.sp,
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 2.dp),
             )
         }
         if (screen.newThread) {
             for ((index, number) in compose.recipients.withIndex()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = ScreenPadding, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         nameMap[number] ?: number,
                         color = palette.fg,
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -349,7 +371,7 @@ private fun InlineComposer(
             )
             for ((index, file) in compose.attachments.withIndex()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = ScreenPadding, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -358,7 +380,7 @@ private fun InlineComposer(
                         tint = palette.fg,
                         modifier = Modifier.size(14.dp),
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         file.name,
                         color = palette.fg,
@@ -368,10 +390,11 @@ private fun InlineComposer(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        "${(file.size + 1023) / 1024} KB",
-                        color = palette.dim,
-                        fontSize = 10.sp,
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        sizeLabel(file.size),
+                        color = palette.fg,
+                        fontSize = 11.sp,
+                        fontStyle = FontStyle.Italic,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     IconAction(R.drawable.ic_close, "Remove attachment") {
                         vm.removeAttachment(index)
@@ -393,17 +416,23 @@ private fun InlineComposer(
             Box(
                 Modifier
                     .weight(1f)
-                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
             ) {
                 if (compose.text.isEmpty()) {
-                    Text("Message", color = palette.dim, fontSize = 16.sp)
+                    Text(
+                        "Message",
+                        color = palette.fg,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontStyle = FontStyle.Italic,
+                    )
                 }
                 BasicTextField(
                     value = compose.text,
                     onValueChange = vm::setComposeText,
                     minLines = 1,
                     maxLines = 5,
-                    textStyle = TextStyle(color = palette.fg, fontSize = 16.sp, lineHeight = 21.sp),
+                    textStyle = TextStyle(color = palette.fg, fontSize = 16.sp, lineHeight = 22.sp),
                     cursorBrush = SolidColor(palette.fg),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -447,6 +476,41 @@ private fun ModeChip(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+private fun AttachmentLine(part: Attachment, fillWidth: Boolean, onClick: () -> Unit) {
+    val palette = LocalEink.current
+    val rowModifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier
+    Row(
+        rowModifier.clickable { onClick() }.padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_attachment),
+            contentDescription = "Open attachment",
+            tint = palette.fg,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = safeName(part.name, part.contentType),
+            color = palette.fg,
+            fontSize = 13.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (fillWidth) Modifier.weight(1f) else Modifier.widthIn(max = 200.dp),
+        )
+        if (part.size > 0) {
+            Text(
+                sizeLabel(part.size),
+                color = palette.fg,
+                fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun MessageBlock(
     message: Message,
     contactName: String,
@@ -462,14 +526,17 @@ private fun MessageBlock(
             nameMap[message.sender] ?: message.sender
         else -> contactName.ifEmpty { message.number }
     }
+    val showSubject = message.subject.isNotEmpty()
+    val showText = message.text.isNotEmpty() && message.text != message.subject
+    val hasContent = showSubject || showText || message.media.isNotEmpty()
     Column(
         Modifier
             .fillMaxWidth()
             .padding(
                 start = if (outgoing) 48.dp else 12.dp,
                 end = if (outgoing) 12.dp else 48.dp,
-                top = 8.dp,
-                bottom = 8.dp,
+                top = 4.dp,
+                bottom = 4.dp,
             ),
         horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
     ) {
@@ -480,8 +547,9 @@ private fun MessageBlock(
         ) {
             Text(
                 text = headerName,
-                color = palette.dim,
+                color = palette.fg,
                 fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -489,102 +557,55 @@ private fun MessageBlock(
             )
             Text(
                 " · ${message.dateLabel()}",
-                color = palette.dim,
+                color = palette.fg,
                 fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
                 maxLines = 1,
             )
             if (message.type.startsWith("MMS")) {
-                Text(" · MMS", color = palette.dim, fontSize = 11.sp)
+                Text(" · MMS", color = palette.fg, fontSize = 11.sp, fontStyle = FontStyle.Italic)
             }
             if (outgoing && message.state.isNotEmpty()) {
-                Text(" · ${message.state}", color = palette.dim, fontSize = 11.sp)
+                Text(" · ${message.state}", color = palette.fg, fontSize = 11.sp, fontStyle = FontStyle.Italic)
             }
         }
-        if (message.subject.isNotEmpty()) {
-            Text(
-                text = message.subject,
-                color = palette.fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = textAlign,
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-            )
-        }
-        if (message.text.isNotEmpty() && message.text != message.subject) {
-            SelectionContainer {
-                Text(
-                    text = message.text,
-                    color = palette.fg,
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    textAlign = textAlign,
-                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-                )
-            }
-        }
-        for ((index, part) in message.media.withIndex()) {
-            if (outgoing) {
-                Row(
-                    Modifier
-                        .clickable { onOpenMedia(index) }
-                        .padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_attachment),
-                        contentDescription = "Open attachment",
-                        tint = palette.fg,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
+        if (hasContent) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp)
+                    .border(1.dp, palette.fg)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+            ) {
+                if (showSubject) {
                     Text(
-                        text = safeName(part.name, part.contentType),
+                        text = message.subject,
                         color = palette.fg,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = textAlign,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    if (part.size > 0) {
+                }
+                if (showText) {
+                    SelectionContainer {
                         Text(
-                            "${(part.size + 1023) / 1024} KB",
-                            color = palette.dim,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(start = 6.dp),
+                            text = message.text,
+                            color = palette.fg,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            textAlign = textAlign,
+                            modifier = Modifier.fillMaxWidth().padding(top = if (showSubject) 2.dp else 0.dp),
                         )
                     }
                 }
-            } else {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenMedia(index) }
-                        .padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_attachment),
-                        contentDescription = "Open attachment",
-                        tint = palette.fg,
-                        modifier = Modifier.size(15.dp),
+                for ((index, part) in message.media.withIndex()) {
+                    AttachmentLine(
+                        part = part,
+                        fillWidth = !outgoing,
+                        onClick = { onOpenMedia(index) },
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = safeName(part.name, part.contentType),
-                        color = palette.fg,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (part.size > 0) {
-                        Text(
-                            "${(part.size + 1023) / 1024} KB",
-                            color = palette.dim,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
                 }
             }
         }
@@ -595,6 +616,11 @@ private fun MessageBlock(
 private fun AttachmentScreen(vm: AppViewModel, state: UiState, onSave: (String) -> Unit) {
     val palette = LocalEink.current
     val attachment = state.attachment ?: return
+    val unavailable = when {
+        attachment.busy -> "Downloading…"
+        attachment.error.isNotEmpty() -> attachment.error
+        else -> "Attachment is not available yet"
+    }
     Column(Modifier.fillMaxSize()) {
         EinkTopBar(title = "Attachment", onBack = { vm.back() })
         EinkScrollColumn(paged = state.config.pagedScrolling, modifier = Modifier.weight(1f)) {
@@ -603,28 +629,35 @@ private fun AttachmentScreen(vm: AppViewModel, state: UiState, onSave: (String) 
                 color = palette.fg,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 8.dp),
             )
             Text(
                 "${attachment.part.contentType.ifEmpty { "unknown type" }} · " +
-                    if (attachment.part.size > 0) "${(attachment.part.size + 1023) / 1024} KB" else "size unknown",
-                color = palette.dim,
+                    if (attachment.part.size > 0) sizeLabel(attachment.part.size) else "size unknown",
+                color = palette.fg,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp),
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(horizontal = ScreenPadding),
             )
             Text(
                 "Message: ${attachment.message.dateLabel()} · " +
-                    if (attachment.message.direction == "out") "You" else state.currentName,
-                color = palette.dim,
+                    if (attachment.message.direction == "out") {
+                        "You"
+                    } else {
+                        state.currentName.ifEmpty { attachment.message.number }
+                    },
+                color = palette.fg,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 4.dp),
             )
             if (attachment.busy) {
                 Text(
                     "Downloading…",
-                    color = palette.dim,
+                    color = palette.fg,
                     fontSize = 14.sp,
-                    modifier = Modifier.padding(12.dp),
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(ScreenPadding),
                 )
             }
             if (attachment.error.isNotEmpty()) {
@@ -633,11 +666,11 @@ private fun AttachmentScreen(vm: AppViewModel, state: UiState, onSave: (String) 
             Spacer(Modifier.height(8.dp))
             SectionRow("Open", icon = R.drawable.ic_open, onClick = {
                 val path = attachment.path
-                if (path != null) vm.markOpen(path) else vm.notice("Attachment is not available yet")
+                if (path != null) vm.markOpen(path) else vm.notice(unavailable)
             })
             SectionRow("Save", icon = R.drawable.ic_download, onClick = {
                 val path = attachment.path
-                if (path != null) onSave(attachment.part.name) else vm.notice("Attachment is not available yet")
+                if (path != null) onSave(attachment.part.name) else vm.notice(unavailable)
             })
         }
         EinkStatusBar(state)

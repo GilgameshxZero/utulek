@@ -11,9 +11,7 @@ import android.content.Intent
 import android.os.FileObserver
 import android.os.IBinder
 import android.util.Log
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -27,11 +25,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-object AppVisibility {
-    @Volatile
-    var foreground: Boolean = false
-}
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 data class OpenRequest(
     val folderId: String?,
@@ -51,7 +46,9 @@ class MailNotificationService : Service() {
     private val observers = mutableListOf<FileObserver>()
     private var scanJob: Job? = null
     private var pollJob: Job? = null
-    private var watchedPath: String? = null
+    private val fileKeys = HashMap<String, String>()
+    private val mimeReader by lazy { MimeReader(this) }
+    private val seenCache = HashMap<String, MutableSet<String>>()
     private lateinit var prefs: android.content.SharedPreferences
 
     override fun onCreate() {
@@ -68,9 +65,8 @@ class MailNotificationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         scope.launch {
             runCatching {
-                stopWatching()
-                restartWatching()
-            }.onFailure { Log.e(TAG, "could not start watching inbox", it) }
+                if (intent?.action == ACTION_SCAN) scanAll() else restartWatching()
+            }.onFailure { Log.e(TAG, "could not start watching maildirs", it) }
         }
         return START_STICKY
     }
@@ -83,60 +79,76 @@ class MailNotificationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Watch every maildir with "notify on new": announce a message when it
+     * appears in new/ and withdraw the notification when it leaves.
+     */
     private suspend fun restartWatching() {
+        stopWatching()
+        fileKeys.clear()
+        seenCache.clear()
         val config = ConfigStore(this).load()
-        val folder = config.folders.firstOrNull { it.role == FolderRole.INBOX }
-        if (folder == null) {
-            stopWatching()
+        val folders = config.folders.filter {
+            it.notifyOnNew && File(it.path, "new").isDirectory
+        }
+        if (folders.isEmpty()) {
+            Log.d(TAG, "no maildir has notify on new")
             return
         }
-        stopWatching()
-        watchedPath = folder.path
-        val pollSeconds = config.notifyPollSeconds.coerceIn(30, 86_400)
 
-        val baselineKey = "baseline:${folder.path}"
-        if (!prefs.getBoolean(baselineKey, false)) {
-            val seen = loadSeen(folder.path)
-            for (relativePath in messageFiles(folder)) {
-                val key = notificationKey(File(folder.path, relativePath))
-                if (key != null) seen.add(key)
+        for (folder in folders) {
+            val baselineKey = "baseline:${folder.path}"
+            if (!prefs.getBoolean(baselineKey, false)) {
+                val seen = loadSeen(folder.path)
+                for (relativePath in messageFiles(folder)) {
+                    val key = notificationKey(File(folder.path, relativePath))
+                    if (key != null) seen.add(key)
+                }
+                saveSeen(folder.path, seen)
+                prefs.edit().putBoolean(baselineKey, true).apply()
             }
-            saveSeen(folder.path, seen)
-            prefs.edit().putBoolean(baselineKey, true).apply()
         }
 
         val mask = FileObserver.CREATE or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or
             FileObserver.DELETE or FileObserver.MOVED_FROM
-        for (sub in listOf("cur", "new")) {
-            val dir = File(folder.path, sub)
-            if (!dir.isDirectory) continue
-            val observer = object : FileObserver(dir.absolutePath, mask) {
-                override fun onEvent(event: Int, path: String?) {
-                    scanJob?.cancel()
-                    scanJob = scope.launch {
-                        delay(800)
-                        scan(folder)
+        var watching = 0
+        for (folder in folders) {
+            var watchedFolder = false
+            for (sub in listOf("cur", "new")) {
+                val dir = File(folder.path, sub)
+                if (!dir.isDirectory) continue
+                runCatching {
+                    val observer = object : FileObserver(dir.absolutePath, mask) {
+                        override fun onEvent(event: Int, path: String?) {
+                            scanJob?.cancel()
+                            scanJob = scope.launch {
+                                delay(400)
+                                runCatching { scanAll() }
+                                    .onFailure { Log.w(TAG, "scan after file event failed", it) }
+                            }
+                        }
                     }
-                }
+                    observer.startWatching()
+                    observers.add(observer)
+                    watchedFolder = true
+                }.onFailure { Log.e(TAG, "could not watch ${dir.absolutePath}", it) }
             }
-            observer.startWatching()
-            observers.add(observer)
+            if (watchedFolder) watching++
         }
 
-        Log.d(TAG, "watching ${folder.path} (poll ${pollSeconds}s)")
-        scan(folder)
+        Log.d(TAG, "watching ${folders.size} maildir(s), observers=$watching")
+        scanAll()
 
-        pollJob = scope.launch {
-            var lastCur = File(folder.path, "cur").lastModified()
-            var lastNew = File(folder.path, "new").lastModified()
-            while (isActive) {
-                delay(pollSeconds * 1000L)
-                val cur = File(folder.path, "cur").lastModified()
-                val new = File(folder.path, "new").lastModified()
-                if (cur != lastCur || new != lastNew) {
-                    lastCur = cur
-                    lastNew = new
-                    scan(folder)
+        // Periodic scanning is a fallback for storages where the file watcher cannot
+        // be set up at all; on working storages the observer delivers immediately.
+        if (watching == 0) {
+            val pollSeconds = config.notifyPollSeconds.coerceIn(30, 86_400)
+            Log.d(TAG, "watcher unavailable; polling every ${pollSeconds}s")
+            pollJob = scope.launch {
+                while (isActive) {
+                    delay(pollSeconds * 1000L)
+                    runCatching { scanAll() }
+                        .onFailure { Log.w(TAG, "poll scan failed", it) }
                 }
             }
         }
@@ -147,7 +159,6 @@ class MailNotificationService : Service() {
         pollJob?.cancel()
         observers.forEach { runCatching { it.stopWatching() } }
         observers.clear()
-        watchedPath = null
     }
 
     private fun messageFiles(folder: MaildirFolder): List<String> {
@@ -161,29 +172,91 @@ class MailNotificationService : Service() {
         return result
     }
 
-    private fun scan(folder: MaildirFolder) {
+    @Synchronized
+    private fun scanAll() {
         val config = ConfigStore(this).load()
-        val seen = loadSeen(folder.path).toHashSet()
-        val newKeys = ArrayList<String>()
+        val folders = config.folders.filter { it.notifyOnNew }
+        val active = folders.mapTo(HashSet()) { it.path }
+        // Withdraw anything still posted for a maildir that no longer notifies.
+        for (entry in prefs.all.keys.filter { it.startsWith("posted:") }) {
+            val path = entry.removePrefix("posted:")
+            if (path in active) continue
+            val posted = loadPosted(path)
+            if (posted.isEmpty()) continue
+            val manager = NotificationManagerCompat.from(this)
+            posted.forEach { manager.cancel(notificationId(path, it)) }
+            savePosted(path, emptySet())
+        }
+        for (folder in folders) scan(folder, config)
+    }
 
-        for (relativePath in messageFiles(folder)) {
-            runCatching {
-                val file = File(folder.path, relativePath)
-                val key = notificationKey(file) ?: return@runCatching
-                if (key in seen) return@runCatching
-                seen.add(key)
-                newKeys.add(key)
-                if (AppVisibility.foreground) return@runCatching
-                Log.d(TAG, "new message $relativePath")
-                postMessageNotification(folder, relativePath, key, config)
-            }.onFailure { Log.w(TAG, "could not inspect $relativePath", it) }
+    private fun baseName(name: String): String {
+        val index = maxOf(name.lastIndexOf(":2,"), name.lastIndexOf(";2,"))
+        return if (index > 0) name.substring(0, index) else name
+    }
+
+    private fun flagsOf(name: String): String {
+        val index = maxOf(name.lastIndexOf(":2,"), name.lastIndexOf(";2,"))
+        return if (index < 0) "" else name.substring(index + 3)
+    }
+
+    /** Read and draft files never notify; everything else in cur/ or new/ does. */
+    private fun notifiable(file: File): Boolean {
+        val flags = flagsOf(file.name)
+        return 'S' !in flags && 'D' !in flags
+    }
+
+    @Synchronized
+    private fun scan(folder: MaildirFolder, config: AppConfig) {
+        val files = ArrayList<Pair<String, File>>()
+        for (sub in listOf("cur", "new")) {
+            File(folder.path, sub).listFiles()?.forEach { file ->
+                if (file.isFile && !file.name.startsWith(".") && notifiable(file)) {
+                    files.add("$sub/${file.name}" to file)
+                }
+            }
+        }
+        files.sortBy { it.first }
+
+        val prefix = folder.path + "\u0000"
+        val seen = seenCache.getOrPut(folder.path) { loadSeen(folder.path).toMutableSet() }
+        val liveKeys = HashSet<String>()
+        var seenChanged = false
+
+        for ((relativePath, file) in files) {
+            val cacheKey = prefix + baseName(file.name)
+            val key = fileKeys[cacheKey]
+                ?: notificationKey(file)?.also { fileKeys[cacheKey] = it }
+                ?: continue
+            liveKeys.add(key)
+            if (key in seen) continue
+            seen.add(key)
+            seenChanged = true
+            Log.d(TAG, "new message ${folder.path}/$relativePath")
+            runCatching { postMessageNotification(folder, relativePath, key, config) }
+                .onFailure { Log.w(TAG, "could not post for $relativePath", it) }
         }
 
-        if (newKeys.isNotEmpty()) {
-            val ordered = loadSeen(folder.path).apply { addAll(newKeys) }
-            saveSeen(folder.path, ordered)
+        val liveBases = files.mapTo(HashSet()) { baseName(it.second.name) }
+        fileKeys.keys.removeAll { it.startsWith(prefix) && it.removePrefix(prefix) !in liveBases }
+        if (seenChanged) saveSeen(folder.path, seen.toList())
+
+        val posted = loadPosted(folder.path)
+        val stale = posted.filter { it !in liveKeys }
+        if (stale.isNotEmpty()) {
+            val manager = NotificationManagerCompat.from(this)
+            for (key in stale) {
+                manager.cancel(notificationId(folder.path, key))
+                // Pre-0.6.5 builds used key.hashCode() as the notification id.
+                manager.cancel(key.hashCode())
+            }
+            savePosted(folder.path, posted - stale.toSet())
+            Log.d(TAG, "withdrew ${stale.size} notification(s) from ${folder.path}")
         }
     }
+
+    private fun notificationId(folderPath: String, key: String): Int =
+        (folderPath + "\u0000" + key).hashCode()
 
     private fun postMessageNotification(
         folder: MaildirFolder,
@@ -194,24 +267,26 @@ class MailNotificationService : Service() {
         if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return
         val file = File(folder.path, relativePath)
         val info = HeaderParser.info(file)
-        val channel = if (config.notifySound) CHANNEL_SOUND else CHANNEL_SILENT
+        val channel = if (config.notifySound) CHANNEL_SOUND else CHANNEL_QUIET
 
-        val title: String
-        val text: String
-        if (config.notifyShowContent) {
-            title = info.from
-            text = info.subject
+        val preview = if (config.notifyShowContent) {
+            mimeReader.preview(file, 400)
         } else {
-            title = "New mail"
-            text = "Open maildirt to read it"
+            ""
         }
-        val snippet = if (config.notifyShowContent) {
-            HeaderParser.bodyText(file, 4096).trim().take(200).ifBlank { null }
+        val title = if (config.notifyShowContent) {
+            listOf(info.from, info.subject)
+                .filter { it.isNotBlank() }
+                .joinToString(" - ")
         } else {
-            null
+            "New mail"
         }
-        val style = NotificationCompat.BigTextStyle()
-            .bigText(listOfNotNull(text, snippet).joinToString("\n"))
+        val text = if (config.notifyShowContent) {
+            preview.ifBlank { info.subject }
+        } else {
+            "Open maildirt to read it"
+        }
+        val style = NotificationCompat.BigTextStyle().bigText(preview.ifBlank { text })
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
             putExtra("folderId", folder.id)
@@ -219,39 +294,47 @@ class MailNotificationService : Service() {
             putExtra("path", relativePath)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
+        val notificationId = notificationId(folder.path, key)
         val openPending = PendingIntent.getActivity(
             this,
-            key.hashCode(),
+            notificationId,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
         val builder = NotificationCompat.Builder(this, channel)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(style)
             .setWhen(info.date)
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .setCategory(NotificationCompat.CATEGORY_EMAIL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(
+                if (config.notifySound) NotificationCompat.PRIORITY_HIGH
+                else NotificationCompat.PRIORITY_DEFAULT,
+            )
 
         builder.addAction(
-            R.drawable.ic_reply,
+            R.drawable.ic_check,
             "Mark read",
-            actionIntent(folder, relativePath, "read", key.hashCode()),
+            actionIntent(folder, relativePath, "read", notificationId),
         )
-        if (config.folders.any { it.role == FolderRole.ARCHIVE }) {
+        if (config.folders.any { it.hasRole(FolderRole.ARCHIVE) }) {
             builder.addAction(
                 R.drawable.ic_archive,
                 "Archive",
-                actionIntent(folder, relativePath, "archive", key.hashCode()),
+                actionIntent(folder, relativePath, "archive", notificationId),
             )
         }
 
         runCatching {
-            NotificationManagerCompat.from(this).notify(key.hashCode(), builder.build())
+            NotificationManagerCompat.from(this).notify(notificationId, builder.build())
         }.onSuccess {
+            markPosted(folder, key)
             Log.d(TAG, "posted notification for $relativePath")
         }.onFailure {
             Log.w(TAG, "could not post notification for $relativePath", it)
@@ -307,10 +390,28 @@ class MailNotificationService : Service() {
         return keys.toMutableList()
     }
 
-    private fun saveSeen(folderPath: String, keys: List<String>) {
-        val trimmed = if (keys.size > 5000) keys.takeLast(5000) else keys
+    private fun saveSeen(folderPath: String, keys: Collection<String>) {
+        val trimmed = if (keys.size > 5000) keys.toList().takeLast(5000) else keys.toList()
+        seenCache[folderPath] = trimmed.toMutableSet()
         runCatching { prefs.edit().putString("seen:$folderPath", trimmed.joinToString("\n")).apply() }
             .onFailure { Log.w(TAG, "could not save seen keys", it) }
+    }
+
+    private fun loadPosted(folderPath: String): Set<String> =
+        prefs.getString("posted:$folderPath", null)
+            ?.split('\n')
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
+
+    private fun savePosted(folderPath: String, keys: Set<String>) {
+        runCatching { prefs.edit().putString("posted:$folderPath", keys.joinToString("\n")).apply() }
+            .onFailure { Log.w(TAG, "could not save posted keys", it) }
+    }
+
+    private fun markPosted(folder: MaildirFolder, key: String) {
+        val posted = loadPosted(folder.path)
+        if (key !in posted) savePosted(folder.path, posted + key)
     }
 
     private fun createChannels() {
@@ -324,6 +425,14 @@ class MailNotificationService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_SILENT, "New mail (silent)", NotificationManager.IMPORTANCE_LOW),
         )
+        // Quiet but still visible in third-party drawers: default importance, no sound.
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_QUIET, "New mail (quiet)", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+        )
     }
 
     private fun foregroundNotification(): Notification {
@@ -335,7 +444,7 @@ class MailNotificationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("maildirt")
             .setContentText("Watching inbox for new mail")
             .setOngoing(true)
@@ -346,9 +455,11 @@ class MailNotificationService : Service() {
 
     companion object {
         private const val TAG = "MailNotify"
+        private const val ACTION_SCAN = "com.gilgamesh.maildirt.SCAN"
         const val CHANNEL_SERVICE = "service"
         const val CHANNEL_SOUND = "mail_sound"
         const val CHANNEL_SILENT = "mail_silent"
+        const val CHANNEL_QUIET = "mail_quiet_v2"
         const val SERVICE_NOTIFICATION_ID = 1
 
         fun start(context: Context) {
@@ -356,6 +467,16 @@ class MailNotificationService : Service() {
                 ContextCompat.startForegroundService(
                     context,
                     Intent(context, MailNotificationService::class.java),
+                )
+            }
+        }
+
+        /** Post anything that arrived while the app was foreground. */
+        fun scanNow(context: Context) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, MailNotificationService::class.java).setAction(ACTION_SCAN),
                 )
             }
         }
@@ -378,7 +499,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             when (operation) {
                 "read" -> source.setSeen(entry, true)
                 "archive" -> {
-                    val archive = config.folders.firstOrNull { it.role == FolderRole.ARCHIVE }
+                    val archive = config.folders.firstOrNull { it.hasRole(FolderRole.ARCHIVE) }
                     if (archive != null) {
                         source.moveTo(MaildirFolderStore(archive), entry, addSeen = true)
                     }

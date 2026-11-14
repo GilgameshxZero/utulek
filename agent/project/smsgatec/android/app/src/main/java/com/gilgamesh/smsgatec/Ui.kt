@@ -1,5 +1,6 @@
 package com.gilgamesh.smsgatec
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,49 +20,78 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
+val ScreenPadding: Dp = 12.dp
+val LocalActionInk = androidx.compose.runtime.compositionLocalOf<Color?> { null }
+const val TopBarHeight = 52
+
 data class TopAction(
     val icon: Int,
     val description: String,
-    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
+
+/** Inverted bar surface shared by the title bar and the inline search bar. */
+@Composable
+private fun InverseTopBar(content: @Composable RowScope.() -> Unit) {
+    val palette = LocalEink.current
+    CompositionLocalProvider(LocalActionInk provides palette.inverseFg) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(TopBarHeight.dp)
+                .background(palette.inverseBg)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
 
 @Composable
 fun EinkTopBar(
@@ -71,16 +103,14 @@ fun EinkTopBar(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalEink.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .background(palette.bg)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    InverseTopBar {
         if (onBack != null) {
-            IconAction(iconRes = R.drawable.ic_back, description = "Back", onClick = onBack)
+            IconAction(
+                iconRes = R.drawable.ic_back,
+                description = "Back",
+                height = TopBarHeight.dp,
+                onClick = onBack,
+            )
         } else {
             Spacer(Modifier.width(8.dp))
         }
@@ -93,7 +123,7 @@ fun EinkTopBar(
             ) {
                 Text(
                     text = title,
-                    color = palette.fg,
+                    color = palette.inverseFg,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -104,7 +134,7 @@ fun EinkTopBar(
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_down),
                         contentDescription = "Switch account",
-                        tint = palette.fg,
+                        tint = palette.inverseFg,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -116,7 +146,7 @@ fun EinkTopBar(
                 iconRes = action.icon,
                 description = action.description,
                 onClick = action.onClick,
-                enabled = action.enabled,
+                height = TopBarHeight.dp,
             )
         }
         trailing?.invoke()
@@ -128,19 +158,22 @@ fun IconAction(
     iconRes: Int,
     description: String,
     enabled: Boolean = true,
+    width: Dp = 44.dp,
+    height: Dp = 44.dp,
+    tint: Color? = null,
     onClick: () -> Unit,
 ) {
-    val palette = LocalEink.current
+    val ink = tint ?: LocalActionInk.current ?: LocalEink.current.fg
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(width = width, height = height)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = description,
-            tint = if (enabled) palette.fg else palette.dim,
+            tint = if (enabled) ink else ink.copy(alpha = 0.4f),
             modifier = Modifier.size(22.dp),
         )
     }
@@ -159,31 +192,39 @@ fun SearchTopBar(
         focusRequester.requestFocus()
         keyboard?.show()
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .background(palette.bg)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconAction(iconRes = R.drawable.ic_close, description = "Close search", onClick = onClose)
+    InverseTopBar {
+        IconAction(
+            iconRes = R.drawable.ic_back,
+            description = "Close search",
+            height = TopBarHeight.dp,
+            onClick = onClose,
+        )
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
-                Text("Search", color = palette.dim, fontSize = 16.sp)
+                Text(
+                    "Search",
+                    color = palette.inverseFg,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontStyle = FontStyle.Italic,
+                )
             }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = TextStyle(color = palette.fg, fontSize = 16.sp),
-                cursorBrush = SolidColor(palette.fg),
+                textStyle = TextStyle(
+                    color = palette.inverseFg,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                ),
+                cursorBrush = SolidColor(palette.inverseFg),
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester),
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(2.dp))
     }
 }
 
@@ -204,13 +245,14 @@ fun EinkStatusBar(state: UiState) {
             .fillMaxWidth()
             .height(20.dp)
             .background(palette.bg)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = ScreenPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = text,
-            color = palette.dim,
+            color = palette.fg,
             fontSize = 10.sp,
+            fontStyle = FontStyle.Italic,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -227,6 +269,31 @@ fun ago(stamp: java.time.Instant): String {
     }
 }
 
+/** Shared one-page-per-swipe gesture for lists and form columns. */
+@Composable
+private fun pagedSwipe(paged: Boolean, pagePx: Float, onPage: suspend (Float) -> Unit): Modifier {
+    if (!paged) return Modifier
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 36.dp.toPx() }
+    var drag by remember { mutableFloatStateOf(0f) }
+    return Modifier.pointerInput(pagePx, threshold) {
+        detectVerticalDragGestures(
+            onDragStart = { drag = 0f },
+            onDragCancel = { drag = 0f },
+            onDragEnd = {
+                if (abs(drag) > threshold) {
+                    val delta = if (drag < 0) pagePx * 0.9f else -pagePx * 0.9f
+                    scope.launch { onPage(delta) }
+                }
+                drag = 0f
+            },
+        ) { change, amount ->
+            change.consume()
+            drag += amount
+        }
+    }
+}
+
 /**
  * List surface. In paged mode a vertical swipe turns one page and the list
  * never flings; smooth mode scrolls normally. No page buttons are shown.
@@ -236,58 +303,51 @@ fun <T> EinkList(
     entries: List<T>,
     empty: String,
     paged: Boolean = true,
-    scrollToEnd: Boolean = false,
+    state: LazyListState = rememberLazyListState(),
+    scrollToEndRequest: Long? = null,
+    itemKey: ((T) -> Any)? = null,
     row: @Composable (T) -> Unit,
 ) {
     val palette = LocalEink.current
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    val listState = state
     val density = LocalDensity.current
-    LaunchedEffect(entries.size) {
-        if (scrollToEnd && entries.isNotEmpty()) {
-            listState.scrollToItem(entries.lastIndex)
+    // Scroll only when navigation asks for it, and remember that request so
+    // returning from a subview restores the saved position instead of jumping.
+    var lastScrollRequest by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(scrollToEndRequest) {
+        val request = scrollToEndRequest ?: return@LaunchedEffect
+        if (request != lastScrollRequest) {
+            lastScrollRequest = request
+            if (entries.isNotEmpty()) listState.scrollToItem(entries.lastIndex)
         }
     }
     if (entries.isEmpty()) {
-        Box(Modifier.fillMaxSize().background(palette.bg).padding(16.dp)) {
-            Text(empty, color = palette.dim, fontSize = 14.sp)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(palette.bg)
+                .padding(horizontal = ScreenPadding, vertical = 12.dp),
+        ) {
+            Text(empty, color = palette.fg, fontSize = 13.sp, fontStyle = FontStyle.Italic)
         }
     } else {
         BoxWithConstraints(Modifier.fillMaxSize().background(palette.bg)) {
             val pagePx = with(density) { maxHeight.toPx() }
-            var drag by remember { mutableFloatStateOf(0f) }
-            val swipe = if (paged) {
-                Modifier.pointerInput(entries.size, pagePx) {
-                    detectVerticalDragGestures(
-                        onDragStart = { drag = 0f },
-                        onDragCancel = { drag = 0f },
-                        onDragEnd = {
-                            val threshold = 36.dp.toPx()
-                            if (abs(drag) > threshold) {
-                                val delta = if (drag < 0) pagePx * 0.9f else -pagePx * 0.9f
-                                scope.launch { listState.scrollBy(delta) }
-                            }
-                            drag = 0f
-                        },
-                    ) { change, amount ->
-                        change.consume()
-                        drag += amount
-                    }
-                }
-            } else {
-                Modifier
-            }
+            val swipe = pagedSwipe(paged, pagePx) { delta -> listState.scrollBy(delta) }
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !paged,
                 modifier = Modifier.fillMaxSize().then(swipe),
             ) {
-                items(entries) { item -> row(item) }
+                if (itemKey != null) {
+                    items(entries, key = itemKey) { item -> row(item) }
+                } else {
+                    items(entries) { item -> row(item) }
+                }
             }
         }
     }
 }
-
 
 /**
  * Form surface with the same scrolling behavior as lists: paged swipes when
@@ -301,32 +361,10 @@ fun EinkScrollColumn(
 ) {
     val palette = LocalEink.current
     val scroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     BoxWithConstraints(modifier.fillMaxSize()) {
         val pagePx = with(density) { maxHeight.toPx() }
-        var drag by remember { mutableFloatStateOf(0f) }
-        val swipe = if (paged) {
-            Modifier.pointerInput(pagePx, scroll.canScrollForward, scroll.canScrollBackward) {
-                detectVerticalDragGestures(
-                    onDragStart = { drag = 0f },
-                    onDragCancel = { drag = 0f },
-                    onDragEnd = {
-                        val threshold = 36.dp.toPx()
-                        if (abs(drag) > threshold) {
-                            val delta = if (drag < 0) pagePx * 0.9f else -pagePx * 0.9f
-                            scope.launch { scroll.scrollBy(delta) }
-                        }
-                        drag = 0f
-                    },
-                ) { change, amount ->
-                    change.consume()
-                    drag += amount
-                }
-            }
-        } else {
-            Modifier
-        }
+        val swipe = pagedSwipe(paged, pagePx) { delta -> scroll.scrollBy(delta) }
         Column(
             Modifier
                 .fillMaxSize()
@@ -338,12 +376,38 @@ fun EinkScrollColumn(
     }
 }
 
+/** Section header: uppercase 10 sp bold, 8 dp above, 2 dp below. */
 @Composable
-fun SectionRow(
+fun EinkSection(title: String, addLabel: String = "Add", onAdd: (() -> Unit)? = null) {
+    val palette = LocalEink.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = ScreenPadding, end = ScreenPadding, top = 8.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title.uppercase(),
+            color = palette.fg,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f),
+        )
+        if (onAdd != null) {
+            IconAction(R.drawable.ic_add, addLabel, width = 36.dp, height = 36.dp, onClick = onAdd)
+        }
+    }
+}
+
+/**
+ * The one compound row: bold title, optional italic secondary line, one
+ * trailing affordance on the right (chevron, kebab or check).
+ */
+@Composable
+fun EinkItemRow(
     title: String,
-    value: String? = null,
-    icon: Int? = null,
-    danger: Boolean = false,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val palette = LocalEink.current
@@ -351,7 +415,48 @@ fun SectionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = onClick != null) { onClick?.invoke() }
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .padding(horizontal = ScreenPadding, vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = palette.fg,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = palette.fg,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun SectionRow(
+    title: String,
+    value: String? = null,
+    icon: Int? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val palette = LocalEink.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = onClick != null) { onClick?.invoke() }
+            .padding(horizontal = ScreenPadding, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -359,15 +464,14 @@ fun SectionRow(
                 painter = painterResource(icon),
                 contentDescription = null,
                 tint = palette.fg,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(
             text = title,
             color = palette.fg,
             fontSize = 16.sp,
-            fontWeight = if (danger) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -375,8 +479,9 @@ fun SectionRow(
         if (value != null) {
             Text(
                 text = value,
-                color = palette.dim,
+                color = palette.fg,
                 fontSize = 13.sp,
+                fontStyle = FontStyle.Italic,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 12.dp),
@@ -395,45 +500,57 @@ fun FormField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     placeholder: String = "",
+    trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalEink.current
-    Column(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-    ) {
-        Text(label, color = palette.dim, fontSize = 11.sp)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp)
-                .drawBehind {
-                    drawLine(
-                        palette.dim, Offset(0f, size.height), Offset(size.width, size.height),
-                        strokeWidth = 1f,
-                    )
-                }
+    Column(modifier.fillMaxWidth().padding(horizontal = ScreenPadding, vertical = 3.dp)) {
+        Text(label, color = palette.fg, fontSize = 11.sp, fontStyle = FontStyle.Italic)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (value.isEmpty() && placeholder.isNotEmpty()) {
-                Text(placeholder, color = palette.dim, fontSize = 16.sp)
+            Box(Modifier.weight(1f)) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    textStyle = TextStyle(
+                        color = palette.fg,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    cursorBrush = SolidColor(palette.fg),
+                    visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = if (numeric) {
+                        KeyboardOptions(keyboardType = KeyboardType.Number)
+                    } else {
+                        KeyboardOptions.Default
+                    },
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxWidth()) {
+                            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                                Text(
+                                    placeholder,
+                                    color = palette.fg,
+                                    fontSize = 16.sp,
+                                    lineHeight = 22.sp,
+                                    fontStyle = FontStyle.Italic,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = singleLine,
-                minLines = minLines,
-                textStyle = TextStyle(color = palette.fg, fontSize = 16.sp, lineHeight = 22.sp),
-                cursorBrush = SolidColor(palette.fg),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = if (numeric) {
-                    KeyboardOptions(keyboardType = KeyboardType.Number)
-                } else {
-                    KeyboardOptions.Default
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            trailing?.invoke()
         }
+        // A solid 1 dp rule at 25% ink, matching maildirt. A 1 px drawLine at
+        // the same alpha renders half as dark after anti-aliasing.
+        Box(Modifier.fillMaxWidth().height(1.dp).background(palette.fg.copy(alpha = 0.25f)))
     }
 }
 
@@ -441,29 +558,75 @@ fun FormField(
 fun FormError(message: String) {
     if (message.isEmpty()) return
     val palette = LocalEink.current
-    Text(
-        text = message,
-        color = palette.fg,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = ScreenPadding, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Error", color = palette.fg, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = message,
+            color = palette.fg,
+            fontSize = 13.sp,
+            fontStyle = FontStyle.Italic,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
 }
 
 @Composable
 fun EmptyAction(text: String, action: String, onClick: () -> Unit) {
     val palette = LocalEink.current
-    Column(Modifier.fillMaxSize().padding(24.dp)) {
-        Text(text, color = palette.dim, fontSize = 14.sp)
-        Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxSize().padding(ScreenPadding)) {
+        Text(text, color = palette.fg, fontSize = 13.sp, fontStyle = FontStyle.Italic)
+        Spacer(Modifier.height(8.dp))
         Text(
             text = action,
             color = palette.fg,
-            fontSize = 15.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clickable { onClick() }
                 .padding(vertical = 8.dp),
         )
     }
+}
+
+/** Square, flat, bordered menu used by every kebab and picker. */
+@Composable
+fun EinkMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalEink.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = RectangleShape,
+        containerColor = palette.bg,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        border = BorderStroke(1.dp, palette.fg),
+        content = content,
+    )
+}
+
+@Composable
+fun EinkMenuItem(
+    text: String,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val palette = LocalEink.current
+    DropdownMenuItem(
+        text = { Text(text, color = palette.fg, fontSize = 16.sp) },
+        onClick = onClick,
+        modifier = Modifier.height(38.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        trailingIcon = trailingIcon,
+    )
 }

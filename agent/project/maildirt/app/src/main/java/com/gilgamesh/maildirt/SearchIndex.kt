@@ -31,15 +31,16 @@ class SearchIndex(context: Context) {
         }
     }
 
-    fun sync(folder: MaildirFolder, entries: List<MaildirEntry>) {
+    fun sync(folder: MaildirFolder, entries: List<MaildirEntry>, includeBody: Boolean) {
         var signature = 1
         for (entry in entries) {
             signature = 31 * signature + entry.relativePath.hashCode()
             signature = 31 * signature + entry.size.hashCode()
         }
+        val modeKey = "${folder.path}|$includeBody"
         synchronized(LOCK) {
-            if (lastHashes[folder.path] == signature) return
-            lastHashes[folder.path] = signature
+            if (lastHashes[modeKey] == signature) return
+            lastHashes[modeKey] = signature
         }
         synchronized(LOCK) {
             val db = helper.writableDatabase
@@ -58,10 +59,14 @@ class SearchIndex(context: Context) {
                 for (entry in entries) {
                     val previousSize = known.remove(entry.relativePath)
                     if (previousSize != null && previousSize == entry.size) continue
-                    val body = HeaderParser.bodyText(
-                        File(folder.path, entry.relativePath),
-                        MAX_BODY_BYTES,
-                    )
+                    val body = if (includeBody) {
+                        HeaderParser.bodyText(
+                            File(folder.path, entry.relativePath),
+                            MAX_BODY_BYTES,
+                        )
+                    } else {
+                        ""
+                    }
                     db.execSQL(
                         "DELETE FROM fts WHERE folder = ? AND path = ?",
                         arrayOf(folder.path, entry.relativePath),

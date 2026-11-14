@@ -75,7 +75,6 @@ class ModelTest {
         val account = Account(id = "a", name = "A", server = "http://10.0.0.1:8080", username = "u")
         val base = Config(accounts = listOf(account), activeAccount = "a")
         assertNull(base.validate())
-        assertEquals("Poll must be 15 to 3600 seconds", base.copy(pollSeconds = 5).validate())
         assertEquals("Reconcile must be 60 to 86400 seconds", base.copy(reconcileSeconds = 5).validate())
         assertEquals("Timeout must be 3 to 120 seconds", base.copy(timeoutSeconds = 500).validate())
         assertEquals("Theme must be auto, light, or dark", base.copy(theme = "gray").validate())

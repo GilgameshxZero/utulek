@@ -49,6 +49,10 @@ Act as a helpful, general-purpose conversational assistant, similar to ChatGPT i
 
 ## Local agent resources and clipboard
 
+* For any UI/UX work, follow `workflow/ui_ux_guidance-workflow.md` (shared
+  components, spacing scale, black/white text rules, rows, menus, forms,
+  status feedback). Apply it to every app, now and in future projects.
+
 * Before starting work, check `workflow/` for relevant reusable procedures and `context/` for task-specific notes, and use them when helpful.
 * Keep `context/` organized by topic; read its ignored `README.md` for the current layout and search recursively. The agent maintains this organization. Keep private topic names and indexes inside ignored `context/`.
 * Take fewer notes. Save them only when necessary for a handoff or important context that should survive between sessions; do not document routine actions or every useful finding by default.

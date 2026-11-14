@@ -21,24 +21,28 @@ private data class AddressCache(
     val entries: List<AddressEntry> = emptyList(),
 )
 
-class AddressBook(context: Context) {
+class AddressBook(context: Context, private val indexStore: FolderIndexStore) {
     private val appContext = context.applicationContext
     private val file = File(context.filesDir, "addresses.json")
-    private val indexStore = FolderIndexStore(context)
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
     private var entries: List<AddressEntry> = emptyList()
 
+    private data class SearchRow(val name: String, val address: String, val entry: AddressEntry)
+
+    @Volatile
+    private var searchRows: List<SearchRow> = emptyList()
+    private var contactsLoadedAt = 0L
+    private var contactsCache: List<AddressEntry> = emptyList()
+
     fun suggestions(query: String, limit: Int = 8): List<AddressEntry> {
         val needle = query.substringAfterLast(',').trim().lowercase()
         if (needle.isEmpty()) return emptyList()
-        val matches = entries.asSequence()
-            .filter { entry ->
-                entry.address.lowercase().contains(needle) ||
-                    entry.name.lowercase().contains(needle)
-            }
+        val matches = searchRows.asSequence()
+            .filter { row -> row.address.contains(needle) || row.name.contains(needle) }
             .take(limit)
+            .map { it.entry }
             .toList()
         val only = matches.singleOrNull()
         if (only != null && only.address.equals(needle, ignoreCase = true)) return emptyList()
@@ -52,6 +56,7 @@ class AddressBook(context: Context) {
         val signature = signature(folders, contacts)
         if (cache != null && signature == cache.signature) {
             entries = cache.entries
+            searchRows = searchRowsFor(cache.entries)
             return
         }
 
@@ -88,6 +93,7 @@ class AddressBook(context: Context) {
             compareByDescending<AddressEntry> { it.count }.thenBy { it.address },
         )
         entries = result
+        searchRows = searchRowsFor(result)
         runCatching {
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(json.encodeToString(AddressCache.serializer(), AddressCache(signature, result)))
@@ -97,6 +103,9 @@ class AddressBook(context: Context) {
             }
         }
     }
+
+    private fun searchRowsFor(values: List<AddressEntry>): List<SearchRow> =
+        values.map { SearchRow(it.name.lowercase(), it.address.lowercase(), it) }
 
     private fun addAll(counts: HashMap<String, AddressEntry>, value: String) {
         if (value.isBlank()) return
@@ -119,10 +128,14 @@ class AddressBook(context: Context) {
     }
 
     private fun systemContacts(): List<AddressEntry> {
+        val now = System.currentTimeMillis()
+        if (now - contactsLoadedAt < CONTACTS_TTL_MS) return contactsCache
         if (appContext.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            return emptyList()
+            contactsLoadedAt = now
+            contactsCache = emptyList()
+            return contactsCache
         }
         val result = LinkedHashMap<String, AddressEntry>()
         runCatching {
@@ -156,7 +169,9 @@ class AddressBook(context: Context) {
                 }
             }
         }
-        return result.values.toList()
+        contactsLoadedAt = now
+        contactsCache = result.values.toList()
+        return contactsCache
     }
 
     private fun loadCache(): AddressCache? = runCatching {
@@ -169,7 +184,7 @@ class AddressBook(context: Context) {
             val root = File(folder.path)
             val cur = File(root, "cur")
             val new = File(root, "new")
-            "${folder.path}:${cur.lastModified()}:${new.lastModified()}:${cur.list()?.size ?: 0}:${new.list()?.size ?: 0}"
+            "${folder.path}:${cur.lastModified()}:${new.lastModified()}"
         }
         val contactHash = contacts.joinToString(";") { "${it.address.lowercase()}=${it.name}" }.hashCode()
         return "$mail|contacts:$contactHash"
@@ -177,5 +192,6 @@ class AddressBook(context: Context) {
 
     private companion object {
         const val CONTACT_WEIGHT = 1_000_000
+        const val CONTACTS_TTL_MS = 60_000L
     }
 }

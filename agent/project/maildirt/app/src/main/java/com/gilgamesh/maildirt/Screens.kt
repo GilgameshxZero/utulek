@@ -7,11 +7,12 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebSettings
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -22,8 +23,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -31,7 +30,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -44,44 +42,37 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,13 +81,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import java.util.UUID
+import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 @Composable
 fun MaildirtApp(vm: MainViewModel = viewModel()) {
@@ -205,7 +194,7 @@ internal fun rememberStorageGranted(): MutableState<Boolean> {
 @Composable
 private fun PermissionScreen(needsRuntimePermission: Boolean, onGrant: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(ScreenPadding),
         verticalArrangement = Arrangement.Center,
     ) {
         Text("Storage access needed", style = MaterialTheme.typography.titleLarge)
@@ -219,7 +208,7 @@ private fun PermissionScreen(needsRuntimePermission: Boolean, onGrant: () -> Uni
             style = MaterialTheme.typography.bodyLarge,
         )
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onGrant) { Text("Grant access") }
+        Button(shape = RectangleShape, onClick = onGrant) { Text("Grant access") }
     }
 }
 
@@ -228,27 +217,31 @@ internal fun AppTopBar(
     title: String,
     onBack: (() -> Unit)? = null,
     onTitleClick: (() -> Unit)? = null,
+    leading: (@Composable RowScope.() -> Unit)? = null,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 4.dp,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .background(Color.White)
-            .padding(horizontal = 4.dp),
+            .height(52.dp)
+            .background(Color.Black)
+            .padding(horizontal = horizontalPadding / 2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onBack, modifier = Modifier.size(width = 44.dp, height = 52.dp)) {
                 Icon(
                     painter = painterResource(R.drawable.ic_back),
                     contentDescription = "Back",
+                    tint = Color.White,
                     modifier = Modifier.size(22.dp),
                 )
             }
-        } else {
+        } else if (leading == null) {
             Spacer(Modifier.width(8.dp))
         }
+        leading?.invoke(this)
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -259,6 +252,7 @@ internal fun AppTopBar(
                 title,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -267,6 +261,7 @@ internal fun AppTopBar(
                 Icon(
                     painter = painterResource(R.drawable.ic_arrow_down),
                     contentDescription = "Switch",
+                    tint = Color.White,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -280,17 +275,22 @@ internal fun BarIcon(
     icon: Int,
     description: String,
     enabled: Boolean = true,
+    tint: Color = Color.Black,
+    size: Dp = 52.dp,
     onClick: () -> Unit,
 ) {
+    // Top-bar actions are narrower than their height so three of them do not
+    // eat half the bar; content callers still get square boxes.
+    val boxWidth = if (size == 52.dp) 44.dp else size
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(width = boxWidth, height = size),
     ) {
         Icon(
             painter = painterResource(icon),
             contentDescription = description,
-            tint = if (enabled) Color.Black else InkDim,
+            tint = if (enabled) tint else (if (tint == Color.White) Color(0x99FFFFFF) else Color(0x66000000)),
             modifier = Modifier.size(22.dp),
         )
     }
@@ -317,8 +317,11 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
     val folders = vm.folders()
     val searchActive = vm.searchActive
     val searchFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(searchActive) {
-        if (searchActive) searchFocusRequester.requestFocus()
+    LaunchedEffect(searchActive, vm.searchFocusRequested) {
+        if (searchActive && vm.searchFocusRequested) {
+            searchFocusRequester.requestFocus()
+            vm.consumeSearchFocus()
+        }
     }
 
     Scaffold(
@@ -328,41 +331,49 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                     title = "${selection.size} selected",
                     onBack = { vm.clearSelection() },
                     actions = {
-                        if (folder?.role == FolderRole.POSTPONED) {
+                        if (folder?.hasRole(FolderRole.POSTPONED) == true) {
                             // Drafts are edited individually; no archive/delete from the list.
-                        } else if (folder?.role == FolderRole.ARCHIVE) {
+                        } else if (folder?.hasRole(FolderRole.ARCHIVE) == true) {
                             IconButton(
+                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
                                 onClick = { vm.deleteSelected() },
                                 enabled = !vm.actionInProgress,
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_delete),
                                     contentDescription = "Delete selected",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
                         } else {
                             IconButton(
+                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
                                 onClick = { vm.archiveSelected() },
                                 enabled = !vm.actionInProgress,
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_archive),
                                     contentDescription = "Archive selected",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
                         }
                         Box {
-                            IconButton(onClick = { selectionMenu = true }) {
+                            IconButton(onClick = { selectionMenu = true }, modifier = Modifier.size(width = 44.dp, height = 52.dp)) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_more_vert),
                                     contentDescription = "Selection actions",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
-                            DropdownMenu(
+                            DropdownMenu(shape = RectangleShape, border = BorderStroke(1.dp, Color.Black), containerColor = Color.White, tonalElevation = 0.dp, shadowElevation = 0.dp, 
                                 expanded = selectionMenu,
                                 onDismissRequest = { selectionMenu = false },
                             ) {
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Mark read") },
                                     enabled = !vm.actionInProgress,
                                     onClick = {
@@ -370,7 +381,7 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                                         vm.markSelected(true)
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Mark unread") },
                                     enabled = !vm.actionInProgress,
                                     onClick = {
@@ -378,9 +389,9 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                                         vm.markSelected(false)
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Move to maildir...") },
-                                    enabled = folder?.role != FolderRole.POSTPONED &&
+                                    enabled = folder?.hasRole(FolderRole.POSTPONED) != true &&
                                         vm.folders().any { it.id != folderId } &&
                                         !vm.actionInProgress,
                                     onClick = {
@@ -388,7 +399,7 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                                         vm.openMovePicker(true)
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Select all") },
                                     enabled = !vm.actionInProgress,
                                     onClick = {
@@ -404,24 +415,29 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
-                        .background(Color.White)
-                        .padding(horizontal = 4.dp),
+                        .height(52.dp)
+                        .background(Color.Black)
+                        .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (searchActive) {
+                        BarIcon(R.drawable.ic_back, "Close search", tint = Color.White) {
+                            vm.clearSearch()
+                        }
                         BasicTextField(
                             value = vm.searchQuery,
                             onValueChange = { vm.updateSearchQuery(it) },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.Black),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+                            cursorBrush = SolidColor(Color.White),
                             decorationBox = { inner ->
                                 Box(Modifier.fillMaxWidth()) {
                                     if (vm.searchQuery.isEmpty()) {
                                         Text(
-                                            "Search maildir",
+                                            "Search",
                                             fontSize = 16.sp,
-                                            color = InkDim,
+                                            fontStyle = FontStyle.Italic,
+                                            color = Color.White,
                                         )
                                     }
                                     inner()
@@ -434,71 +450,78 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                         BarIcon(
                             if (vm.searchBody) R.drawable.ic_search_all else R.drawable.ic_search_headers,
                             if (vm.searchBody) "Searching headers and body" else "Searching headers only",
+                            tint = Color.White,
                         ) { vm.toggleSearchScope() }
                         BarIcon(
-                            R.drawable.ic_chevron_left,
+                            R.drawable.ic_arrow_up,
                             "Previous match",
                             enabled = !vm.searchLoading,
+                            tint = Color.White,
                         ) { vm.previousSearchMatch() }
                         BarIcon(
-                            R.drawable.ic_chevron_right,
+                            R.drawable.ic_arrow_down,
                             "Next match",
                             enabled = !vm.searchLoading,
+                            tint = Color.White,
                         ) { vm.nextSearchMatch() }
-                        BarIcon(R.drawable.ic_close, "Close search") { vm.clearSearch() }
                     } else {
                         Box {
                             AppTopBar(
                                 title = folder?.displayName ?: "maildirt",
+                                horizontalPadding = 0.dp,
                                 onTitleClick = if (folders.size > 1) {
                                     { folderMenu = true }
                                 } else {
                                     null
                                 },
                                 actions = {
-                                    BarIcon(R.drawable.ic_search, "Search") { vm.beginSearch() }
-                                    BarIcon(R.drawable.ic_add, "New message") {
+                                    BarIcon(R.drawable.ic_search, "Search", tint = Color.White) {
+                                        vm.beginSearch()
+                                    }
+                                    BarIcon(R.drawable.ic_send, "New message", tint = Color.White) {
                                         vm.openComposeNew()
                                     }
                                     Box {
-                                        BarIcon(R.drawable.ic_more_vert, "More actions") {
-                                            listMenu = true
-                                        }
-                                        DropdownMenu(
+                                        BarIcon(
+                                            R.drawable.ic_more_vert,
+                                            "More actions",
+                                            tint = Color.White,
+                                        ) { listMenu = true }
+                                        DropdownMenu(shape = RectangleShape, border = BorderStroke(1.dp, Color.Black), containerColor = Color.White, tonalElevation = 0.dp, shadowElevation = 0.dp, 
                                             expanded = listMenu,
                                             onDismissRequest = { listMenu = false },
                                         ) {
-                                            DropdownMenuItem(
+                                            CompactMenuItem(
+                                                text = { Text("Go to") },
+                                                onClick = {
+                                                    listMenu = false
+                                                    vm.openGoToItem()
+                                                },
+                                            )
+                                            CompactMenuItem(
                                                 text = { Text("Refresh") },
                                                 onClick = {
                                                     listMenu = false
                                                     vm.refreshAll()
                                                 },
                                             )
-                                            DropdownMenuItem(
+                                            CompactMenuItem(
                                                 text = { Text("Settings") },
                                                 onClick = {
                                                     listMenu = false
                                                     vm.openSettings()
                                                 },
                                             )
-                                            DropdownMenuItem(
-                                                text = { Text("Go to item...") },
-                                                onClick = {
-                                                    listMenu = false
-                                                    vm.openGoToItem()
-                                                },
-                                            )
                                         }
                                     }
                                 },
                             )
-                            DropdownMenu(
+                            DropdownMenu(shape = RectangleShape, border = BorderStroke(1.dp, Color.Black), containerColor = Color.White, tonalElevation = 0.dp, shadowElevation = 0.dp, 
                                 expanded = folderMenu,
                                 onDismissRequest = { folderMenu = false },
                             ) {
                                 for (candidate in folders) {
-                                    DropdownMenuItem(
+                                    CompactMenuItem(
                                         text = {
                                             Text(
                                                 candidate.displayName,
@@ -536,12 +559,12 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             when {
-                folder == null -> Column(Modifier.fillMaxSize().padding(24.dp)) {
-                    Text("No maildirs configured.", fontSize = 14.sp, color = InkDim)
+                folder == null -> Column(Modifier.fillMaxSize().padding(ScreenPadding)) {
+                    Text("No maildirs configured.", fontSize = 13.sp, fontStyle = FontStyle.Italic)
                     Spacer(Modifier.height(12.dp))
                     Text(
                         "Open settings",
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
                             .clickable { vm.openSettings() }
@@ -550,21 +573,21 @@ private fun MessageListScreen(vm: MainViewModel, folderId: String) {
                 }
                 loading && messages.isEmpty() -> Text(
                     "Loading...",
-                    fontSize = 14.sp,
-                    color = InkDim,
-                    modifier = Modifier.padding(16.dp),
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
                 )
                 error != null -> Text(
                     "Could not read this folder:\n$error",
-                    fontSize = 14.sp,
-                    color = InkDim,
-                    modifier = Modifier.padding(16.dp),
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
                 )
                 messages.isEmpty() -> Text(
                     "No messages.",
-                    fontSize = 14.sp,
-                    color = InkDim,
-                    modifier = Modifier.padding(16.dp),
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
                 )
                 else -> {
                     val paged = vm.config.pagedScrolling
@@ -614,15 +637,19 @@ private fun MessageRow(
         ownAddresses.isNotEmpty() &&
             MailText.addressesOf(entry.fromAddress).any { it in ownAddresses }
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    val senderLabel = remember(entry.from, entry.to, fromSelf) {
+        if (fromSelf) {
+            MailText.addressesOf(entry.to).firstOrNull() ?: entry.from
+        } else {
+            entry.from
+        }
+    }
+    val showLeading = (selectionMode && selected) || searchMatch
+    ItemRow(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        leading = if (showLeading) {
+            {
                 if (selectionMode && selected) {
                     Icon(
                         painter = painterResource(R.drawable.ic_check),
@@ -636,58 +663,62 @@ private fun MessageRow(
                         modifier = Modifier.padding(end = 5.dp),
                     )
                 }
-                if (fromSelf) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_send),
-                        contentDescription = "From your address",
-                        tint = InkDim,
-                        modifier = Modifier.padding(end = 4.dp).size(13.dp),
-                    )
-                }
-                Text(
-                    entry.from,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (entry.unread) {
-                    Text(
-                        "\u25CF",
-                        fontSize = 7.sp,
-                        modifier = Modifier.padding(start = 5.dp),
-                    )
-                }
-                if (entry.hasAttachments) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_attachment),
-                        contentDescription = "Attachment",
-                        tint = InkDim,
-                        modifier = Modifier.padding(start = 5.dp).size(13.dp),
-                    )
-                }
-                if (entry.replied) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_reply),
-                        contentDescription = "Replied",
-                        tint = InkDim,
-                        modifier = Modifier.padding(start = 4.dp).size(13.dp),
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-                Text(formatListDate(entry.date), fontSize = 11.sp, color = InkDim)
             }
-            Spacer(Modifier.height(1.dp))
+        } else {
+            null
+        },
+        title = {
+            if (fromSelf) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_send),
+                    contentDescription = "From your address",
+                    modifier = Modifier.padding(end = 4.dp).size(13.dp),
+                )
+            }
+            Text(
+                senderLabel,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (entry.unread) {
+                Text("\u25CF", fontSize = 7.sp, modifier = Modifier.padding(start = 5.dp))
+            }
+            if (entry.hasAttachments) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_attachment),
+                    contentDescription = "Attachment",
+                    modifier = Modifier.padding(start = 5.dp).size(13.dp),
+                )
+            }
+            if (entry.replied) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_reply),
+                    contentDescription = "Replied",
+                    modifier = Modifier.padding(start = 4.dp).size(13.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                formatListDate(entry.date),
+                fontSize = 11.sp,
+                lineHeight = 20.sp,
+                fontStyle = FontStyle.Italic,
+            )
+        },
+        subtitle = {
             Text(
                 entry.subject,
                 fontSize = 13.sp,
-                color = InkDim,
+                lineHeight = 18.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -704,11 +735,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
     }
     val showSource = vm.showSource
     val html = remember(parsed, currentMime, showSource, vm.rawSource) {
-        if (showSource) {
-            vm.rawSource?.let { renderSourceHtml(it) }
-        } else {
-            parsed?.let { renderMessageHtml(it, currentMime) }
-        }
+        vm.renderHtml(parsed, currentMime, showSource, vm.rawSource)
     }
     var menuExpanded by remember { mutableStateOf(false) }
     val pagedScrolling = vm.config.pagedScrolling
@@ -719,65 +746,80 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                     title = if (showSource) "Source" else parsed?.subject ?: "Message",
                     onBack = { vm.back() },
                     actions = {
-                        if (folder?.role == FolderRole.POSTPONED) {
+                        if (folder?.hasRole(FolderRole.POSTPONED) == true) {
                             IconButton(
                                 onClick = {
                                     val path = entry?.relativePath ?: return@IconButton
                                     vm.openDraft(folderId, path)
                                 },
+                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_edit),
                                     contentDescription = "Edit draft",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
                         } else {
+                            val replyAll = vm.config.defaultReplyAll
                             IconButton(
-                                onClick = {
-                                    vm.replyCurrent(vm.config.defaultReplyAll)
-                                },
+                                onClick = { vm.replyCurrent(replyAll) },
                                 enabled = parsed != null,
+                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
                             ) {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_reply),
-                                    contentDescription = "Reply",
+                                    painter = painterResource(
+                                        if (replyAll) R.drawable.ic_reply_all else R.drawable.ic_reply,
+                                    ),
+                                    contentDescription = if (replyAll) "Reply all" else "Reply",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
-                            if (folder?.role == FolderRole.ARCHIVE) {
+                            if (folder?.hasRole(FolderRole.ARCHIVE) == true) {
                                 IconButton(
                                     onClick = { vm.deleteCurrent() },
                                     enabled = !vm.actionInProgress,
+                                    modifier = Modifier.size(width = 44.dp, height = 52.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_delete),
                                         contentDescription = "Delete",
+                                        modifier = Modifier.size(22.dp),
+                                        tint = Color.White,
                                     )
                                 }
                             } else {
                                 IconButton(
                                     onClick = { vm.archiveCurrent() },
                                     enabled = !vm.actionInProgress,
+                                    modifier = Modifier.size(width = 44.dp, height = 52.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_archive),
                                         contentDescription = "Archive",
+                                        modifier = Modifier.size(22.dp),
+                                        tint = Color.White,
                                     )
                                 }
                             }
                         }
                         Box {
-                            IconButton(onClick = { menuExpanded = true }) {
+                            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(width = 44.dp, height = 52.dp)) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_more_vert),
                                     contentDescription = "More actions",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
                                 )
                             }
-                            DropdownMenu(
+                            DropdownMenu(shape = RectangleShape, border = BorderStroke(1.dp, Color.Black), containerColor = Color.White, tonalElevation = 0.dp, shadowElevation = 0.dp,
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                             ) {
                                 if (!showSource && parsed?.calendar?.canRespond == true) {
-                                    DropdownMenuItem(
+                                    CompactMenuItem(
                                         text = { Text("Respond to invite") },
                                         enabled = !vm.calendarReplySending,
                                         onClick = {
@@ -786,7 +828,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         },
                                     )
                                 }
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Reply") },
                                     enabled = parsed != null,
                                     onClick = {
@@ -794,7 +836,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         vm.replyCurrent(false)
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Reply all") },
                                     enabled = parsed != null,
                                     onClick = {
@@ -802,7 +844,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         vm.replyCurrent(true)
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Forward") },
                                     enabled = parsed != null,
                                     onClick = {
@@ -810,7 +852,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         vm.forwardCurrent()
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Mark as unread") },
                                     enabled = entry?.unread == false && !vm.actionInProgress,
                                     onClick = {
@@ -818,7 +860,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         vm.markCurrentUnread()
                                     },
                                 )
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = {
                                         Text(if (showSource) "View formatted message" else "View source")
                                     },
@@ -832,7 +874,8 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         if (alternative.mimeType.equals(currentMime, ignoreCase = true)) {
                                             continue
                                         }
-                                        DropdownMenuItem(
+                                        if (alternative.content.isBlank()) continue
+                                        CompactMenuItem(
                                             text = { Text("View as ${alternative.mimeType}") },
                                             onClick = {
                                                 menuExpanded = false
@@ -841,7 +884,7 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         )
                                     }
                                 }
-                                DropdownMenuItem(
+                                CompactMenuItem(
                                     text = { Text("Move to maildir...") },
                                     enabled = vm.folders().any { it.id != folderId } &&
                                         !vm.actionInProgress,
@@ -850,20 +893,6 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         vm.openMovePicker(false)
                                     },
                                 )
-                                if (!showSource) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (vm.remoteImages) "Hide remote images"
-                                                else "Load remote images",
-                                            )
-                                        },
-                                        onClick = {
-                                            menuExpanded = false
-                                            vm.updateRemoteImages(!vm.remoteImages)
-                                        },
-                                    )
-                                }
                             }
                         }
                     },
@@ -872,10 +901,17 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when {
-                loading -> Text("Loading message...", modifier = Modifier.padding(20.dp))
+                loading -> Text(
+                    "Loading message...",
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
+                )
                 error != null -> Text(
                     "Could not open message:\n$error",
-                    modifier = Modifier.padding(20.dp),
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
                 )
                 html != null -> MessageWebView(
                     html = html,
@@ -883,8 +919,14 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                     remoteImages = vm.remoteImages,
                     context = context,
                     pagedScrolling = pagedScrolling,
+                    loadImage = { url -> vm.loadRemoteImage(url) },
                 )
-                else -> Text("Nothing to show.", modifier = Modifier.padding(20.dp))
+                else -> Text(
+                    "Nothing to show.",
+                    fontSize = 13.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 12.dp),
+                )
             }
         }
     }
@@ -898,6 +940,7 @@ private fun MessageWebView(
     remoteImages: Boolean,
     context: Context,
     pagedScrolling: Boolean,
+    loadImage: (String) -> Pair<ByteArray, String>?,
 ) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -909,6 +952,8 @@ private fun MessageWebView(
                 settings.allowContentAccess = false
                 settings.domStorageEnabled = false
                 settings.loadsImagesAutomatically = true
+                // Keep remote images across opens; the e-ink device goes offline often.
+                settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
                 settings.useWideViewPort = false
                 settings.loadWithOverviewMode = false
                 settings.blockNetworkLoads = !remoteImages
@@ -920,6 +965,22 @@ private fun MessageWebView(
                     ): Boolean {
                         val url = request?.url?.toString() ?: return false
                         return handleMessageUrl(url, context, attachments)
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString() ?: return null
+                        if (!remoteImages || !url.startsWith("http", ignoreCase = true)) return null
+                        val accept = request.requestHeaders["Accept"].orEmpty()
+                        if (!accept.contains("image", ignoreCase = true)) return null
+                        val image = loadImage(url) ?: return null
+                        return WebResourceResponse(
+                            image.second,
+                            null,
+                            ByteArrayInputStream(image.first),
+                        )
                     }
                 }
                 tag = html.hashCode() to remoteImages
@@ -997,6 +1058,7 @@ private class ScrollAwareWebView(context: Context) : WebView(context) {
 @Composable
 internal fun Modifier.pagedScroll(state: LazyListState): Modifier {
     val scope = rememberCoroutineScope()
+    val history = remember(state) { mutableListOf<Int>() }
     return this.pointerInput(state) {
         var total = 0f
         detectVerticalDragGestures(
@@ -1008,25 +1070,34 @@ internal fun Modifier.pagedScroll(state: LazyListState): Modifier {
                     if (visible.isNotEmpty() && info.totalItemsCount > 0) {
                         val first = visible.first()
                         val last = visible.last()
-                        val count = (last.index - first.index + 1).coerceAtLeast(1)
                         val viewport = info.viewportSize.height
                         val lastPartial = last.offset + last.size > viewport
-                        val firstPartial = first.offset < 0
-                        val target = if (total < 0) {
-                            when {
+                        if (total < 0) {
+                            val target = when {
                                 lastPartial -> last.index
                                 last.index >= info.totalItemsCount - 1 -> null
                                 else -> last.index + 1
                             }
-                        } else {
-                            when {
-                                firstPartial -> first.index
-                                first.index <= 0 -> null
-                                else -> (first.index - count).coerceAtLeast(0)
+                            if (target != null && target != first.index) {
+                                history.add(first.index)
+                                if (history.size > 200) history.removeAt(0)
+                                scope.launch { state.scrollToItem(target) }
                             }
-                        }
-                        if (target != null) {
-                            scope.launch { state.scrollToItem(target) }
+                        } else {
+                            val target = if (history.isNotEmpty()) {
+                                history.removeAt(history.lastIndex)
+                                    .takeIf { it < info.totalItemsCount }
+                            } else {
+                                val count = (last.index - first.index + 1).coerceAtLeast(1)
+                                when {
+                                    first.offset < 0 -> first.index
+                                    first.index <= 0 -> null
+                                    else -> (first.index - count).coerceAtLeast(0)
+                                }
+                            }
+                            if (target != null) {
+                                scope.launch { state.scrollToItem(target) }
+                            }
                         }
                     }
                 }
@@ -1075,7 +1146,7 @@ private fun GoToItemScreen(vm: MainViewModel, target: Screen.GoToItem) {
     Scaffold(
         topBar = {
             AppTopBar(
-                title = "Go to item",
+                title = "Go to",
                 onBack = { vm.back() },
             )
         },
@@ -1086,20 +1157,18 @@ private fun GoToItemScreen(vm: MainViewModel, target: Screen.GoToItem) {
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
+            FormField(
                 value = text,
                 onValueChange = { value -> text = value.filter { it.isDigit() } },
-                label = { Text("Item") },
-                singleLine = true,
+                label = "Item",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
             )
             if (error != null) {
                 Spacer(Modifier.height(8.dp))
                 Text(error!!, fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
             Spacer(Modifier.height(16.dp))
-            Button(
+            Button(shape = RectangleShape,
                 onClick = {
                     val number = text.toIntOrNull()
                     if (number == null) {
@@ -1196,7 +1265,9 @@ private fun PickMaildirScreen(vm: MainViewModel, picker: Screen.PickMaildir) {
         if (folders.isEmpty()) {
             Text(
                 "No other maildirs configured.",
-                modifier = Modifier.padding(padding).padding(20.dp),
+                fontSize = 13.sp,
+                fontStyle = FontStyle.Italic,
+                modifier = Modifier.padding(padding).padding(ScreenPadding),
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -1218,45 +1289,8 @@ private fun PickMaildirScreen(vm: MainViewModel, picker: Screen.PickMaildir) {
     }
 }
 
-internal fun normalizeRole(role: FolderRole?): FolderRole = role ?: FolderRole.OTHER
 
-internal fun roleLabel(role: FolderRole): String = when (role) {
-    FolderRole.INBOX -> "Inbox"
-    FolderRole.ARCHIVE -> "Archive"
-    FolderRole.POSTPONED -> "Postponed"
-    FolderRole.OTHER -> "Other"
-}
 
-internal fun formatInterval(seconds: Int): String = when {
-    seconds >= 3600 && seconds % 3600 == 0 -> "${seconds / 3600} h"
-    seconds >= 60 -> "${seconds / 60} min"
-    else -> "$seconds s"
-}
-
-@Composable
-internal fun ListRow(title: String, subtitle: String?, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Text("\u203A", fontSize = 30.sp)
-    }
-}
 
 private fun formatListDate(timestamp: Long): String {
     val minutes = (System.currentTimeMillis() - timestamp) / 60_000L
@@ -1265,8 +1299,6 @@ private fun formatListDate(timestamp: Long): String {
         minutes < 60 -> "${minutes}m"
         minutes < 60 * 24 -> "${minutes / 60}h"
         minutes < 60 * 24 * 7 -> "${minutes / (60 * 24)}d"
-        else -> SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
-            .apply { timeZone = TimeZone.getDefault() }
-            .format(Date(timestamp))
+        else -> formatDateTime(timestamp)
     }
 }

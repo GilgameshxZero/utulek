@@ -46,7 +46,7 @@ Install binaries as `~/main.syncthing/monochrome/app/smsgatec` and `smsgatec.exe
 
 ## Android client
 
-Source: `android/`, Gradle project, package `com.gilgamesh.smsgatec`, version `0.3.1`, minSdk 28, targetSdk 35. Release APK: `android/.bin/smsgatec-release.apk` (about 2.8 MB after R8). The UI is Kotlin/Compose; the terminal's Go code is not linked.
+Source: `android/`, Gradle project, package `com.gilgamesh.smsgatec`, version `0.3.13`, minSdk 28, targetSdk 35. Release APK: `android/.bin/smsgatec-release.apk` (about 2.8 MB after R8). The UI is Kotlin/Compose; the terminal's Go code is not linked.
 
 Capabilities matching the terminal client:
 
@@ -56,15 +56,15 @@ Capabilities matching the terminal client:
 * Multiple accounts with one selected account connecting at a time and its own message cache, media directory, and sync cursor.
 * Android system contacts for names and search; there is no vCard directory setting.
 * Inline search in the top bar for conversations and thread messages, new-conversation autocomplete, full refresh, and incremental sync with a saved cursor.
-* Attachments are downloaded only when opened or saved, cached by content hash, and can be opened in another app or saved through the system file picker.
-* One-level Settings with account rows (edit, move up/down, remove via the row menu), server/username/password, update mode, poll/reconcile intervals, timeout, theme (auto/light/dark), and a Paged/Smooth scrolling toggle (paged by default). Settings changes commit when you press Back; there is no confirm button. The account editor also saves on Back, and removing an account lives in the Settings row kebab.
+* Attachments are downloaded only when opened or saved, cached by content hash, and can be opened in another app or saved through the system file picker. Outgoing Google Voice attachments are fetched from the bridge on open; phone-gateway outgoing attachments are only available when this device retained the sent bytes.
+* One-level Settings with account rows (edit, move up/down, remove via the row menu), server/username/password, reconcile interval, timeout, theme (auto/light/dark), and a Paged/Smooth scrolling toggle (paged by default). Settings changes commit when you press Back; there is no confirm button. The account editor also saves on Back, and removing an account lives in the Settings row kebab.
 * Account switching from the conversation top bar; Refresh and Settings live in the top-bar kebab menu, anchored under the kebab. Connection status, last sync time, and message/contact counts are shown in the status line.
 * Message times display as `yyyy/MM/dd HH:mm` in the device timezone, without a timezone suffix.
-* Outgoing messages are right-aligned with a left margin; incoming messages are left-aligned with a right margin.
+* Outgoing messages are right-aligned with a left margin; incoming messages are left-aligned with a right margin. Only the message body/subject/attachments sit inside a thin 1 dp ink border; the sender, date, MMS marker, and delivery state stay outside it.
 
 Platform differences from the terminal client:
 
-* Push is the default update mode. The Android app does not host the HTTPS webhook listener. With an account whose `/health` advertises `backend: google_voice` and the `event-stream` capability (the `smsgate_gv` bridge), push mode consumes the authenticated `/events` stream and reconnects with backoff. Phone gateways fall back to polling at `poll_seconds` (minimum 15) with hourly reconciliation. This avoids a background server and CA-certificate provisioning on a mobile device; updates run while the app process is alive.
+* The Android app does not host the HTTPS webhook listener and has no polling mode. It always connects: with an account whose `/health` advertises `backend: google_voice` and the `event-stream` capability (the `smsgate_gv` bridge), it consumes the authenticated `/events` stream and reconnects with backoff. Gateways without an event stream (the phone) rely on scheduled reconciliation at `reconcile_seconds` (default 3600). This avoids a background server and CA-certificate provisioning on a mobile device; updates run while the app process is alive.
 * Passwords are never written into the app's `config.json`. They are encrypted with an AES/GCM key in the Android Keystore (`smsgatec-credentials`) and stored in app-private `credentials.enc`. Keystore keys are device-bound, so credentials are entered on each device.
 * The terminal's compose/review step maps to the inline composer at the bottom of a conversation: a single SMS/MMS toggle reveals subject and attachment fields, and Send validates the recipient and content. The external editor maps to the system keyboard.
 
@@ -72,10 +72,12 @@ Design: strict black and white with no dialogs (modal work is a fullscreen view)
 
 ### Build
 
-JDK 21, Gradle wrapper 8.9, Android SDK platform 35 and build-tools 35.0.0. From `android/`:
+JDK 21, Gradle wrapper 8.9, Android SDK platform 35 and build-tools 35.0.0. If the
+system JDK is absent, the Makefile and `android/dev.sh` fall back to a workspace
+JDK at `.obj/toolchain/jdk21/usr/lib/jvm/java-21-openjdk-amd64`. From `android/`:
 
 ```
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64 \
+JAVA_HOME=/home/gilgamesh/main.syncthing/utulek/agent/.obj/toolchain/jdk21/usr/lib/jvm/java-21-openjdk-amd64 \
 ANDROID_HOME=/home/gilgamesh/main.syncthing/utulek/agent/.obj/toolchain/android-sdk \
 GRADLE_USER_HOME=/home/gilgamesh/main.syncthing/utulek/agent/.obj/gradle-home \
 ./gradlew --project-cache-dir .obj/gradle-project-cache :app:publishDebugApk --no-daemon
@@ -96,15 +98,15 @@ override `JAVA_HOME`, `ANDROID_HOME`, `GRADLE_USER_HOME`, or
 ### First-run setup on a device
 
 1. Open the app. `No account` appears until an account is configured.
-2. Settings (gear icon) → + opens the account form. Enter a name, the SMSGate server
+2. Settings (top-bar kebab) → the `+` in ACCOUNTS opens the account form. Enter a name, the SMSGate server
    (for the phone hosting SMSGate itself, `http://10.8.58.57:8080` or
    `http://127.0.0.1:8080`; for the Google Voice bridge,
    `http://10.8.47.42:8081`), username, and password. Use Test connection, then
    Save.
 3. Allow the contacts permission when prompted; names come only from the
    Android system contacts provider.
-4. Choose update mode. `Push` uses the Google Voice bridge event stream when
-   available; phone gateways poll. Poll mode always polls.
+4. There is no update-mode choice. Google Voice accounts connect to the bridge
+   event stream; gateways without one update on the reconcile interval.
 
 `android/.obj/` and `android/.bin/` are ignored local build directories. Both
 the Android client and the terminal client remain subject to the same rule:

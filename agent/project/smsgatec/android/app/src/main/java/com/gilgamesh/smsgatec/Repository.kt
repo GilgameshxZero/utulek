@@ -14,7 +14,6 @@ data class PendingAttachment(
     val contentType: String,
     val size: Long,
     val bytes: ByteArray,
-    val localPath: String = "",
 ) {
     override fun equals(other: Any?): Boolean = this === other
     override fun hashCode(): Int = System.identityHashCode(this)
@@ -37,8 +36,10 @@ class Repository(private val context: Context) {
     private var store: MessageStore = openStore()
     var gateway: Gateway? = null
         private set
+    @Volatile
     var lastSync: Instant? = null
         private set
+    @Volatile
     var connected: Boolean = false
 
     init {
@@ -48,7 +49,7 @@ class Repository(private val context: Context) {
     private fun accountHash(account: Account): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest((account.server + "\u0000" + account.username).toByteArray())
-        return digest.take(6).joinToString("") { "%02x".format(it) }
+        return digest.copyOf(6).hex()
     }
 
     private fun openStore(): MessageStore {
@@ -82,12 +83,23 @@ class Repository(private val context: Context) {
         gateway?.close()
         store.close()
         store = openStore()
+        generation++
         gateway = buildGateway()
+        backend = null
         lastSync = null
         connected = false
     }
 
     fun messages(): List<Message> = store.all()
+
+    private var generation = 0L
+
+    /**
+     * Bumped whenever the message store changes, including when a different
+     * account's store is opened. A plain per-store counter would repeat values
+     * across accounts and leave derived caches stale after a switch.
+     */
+    val revision: Long get() = (generation shl 32) or store.revision
 
     fun messageCount(): Int = store.size()
 
@@ -124,17 +136,22 @@ class Repository(private val context: Context) {
         }
     }
 
+    private var outgoingRevision = -1L
+    private var outgoingCache: Map<String, Message> = emptyMap()
+
     private fun knownOutgoing(): Map<String, Message> {
+        val rev = revision
+        if (rev == outgoingRevision) return outgoingCache
         val result = mutableMapOf<String, Message>()
         for (m in store.all()) {
             if (m.direction == "out" && !result.containsKey(m.id)) result[m.id] = m
         }
+        outgoingRevision = rev
+        outgoingCache = result
         return result
     }
 
     data class SyncOutcome(
-        val added: Int,
-        val total: Int,
         val contacts: Map<String, Contact>,
         val adopted: Map<String, String> = emptyMap(),
     )
@@ -146,24 +163,24 @@ class Repository(private val context: Context) {
         val messages = gateway.syncSince(knownOutgoing(), since)
         val adopted = adoptLocalGroups(messages)
         val migrated = migrateLegacyGroups(messages)
-        val added = store.put(migrated.filterNot { it.conversationKey in adopted.keys })
+        store.put(migrated.filterNot { it.conversationKey in adopted.keys })
         store.trim()
         lastSync = started
         saveCursor(started)
         connected = true
-        return SyncOutcome(added, store.size(), contacts(), adopted)
+        return SyncOutcome(contacts(), adopted)
     }
-
-    fun refreshContacts(): Map<String, Contact> = contacts()
 
     /** Downloads and caches one attachment; returns its local file path. */
     fun ensureMedia(message: Message, part: Attachment): String {
         val existing = part.localPath
         if (existing.isNotEmpty() && File(existing).exists()) return existing
-        if (message.direction != "in") {
-            throw SendFailure("Outgoing attachment was not cached on this device")
-        }
         val gateway = gateway ?: throw SendFailure("Configure a gateway account first")
+        // The phone SMSGate API only exposes inbox attachments. The Google
+        // Voice bridge resolves any stored message ID, including outbox rows.
+        if (message.direction != "in" && backendName() != "google_voice") {
+            throw SendFailure("This outgoing attachment is not stored on the gateway")
+        }
         val data = gateway.download(message.id, part)
         val path = store.storeMedia(part, data)
         val updated = message.copy(
@@ -172,6 +189,22 @@ class Repository(private val context: Context) {
         store.put(listOf(updated))
         connected = true
         return path
+    }
+
+    @Volatile
+    private var backend: String? = null
+
+    private fun backendName(): String? {
+        backend?.let { return it }
+        val gateway = gateway ?: return null
+        return try {
+            val health = gateway.health()
+            connected = true
+            health.backend.also { backend = it }
+        } catch (e: Exception) {
+            connected = false
+            null
+        }
     }
 
     fun send(
@@ -256,11 +289,21 @@ class Repository(private val context: Context) {
      * A freshly sent group is keyed locally until the gateway returns its group
      * ID. Adopt the local thread into the real group once history reports it.
      */
+    private var localsRevision = -1L
+    private var localsCache: List<Message> = emptyList()
+
+    private fun localGroupSends(): List<Message> {
+        val rev = revision
+        if (rev != localsRevision) {
+            localsRevision = rev
+            localsCache = store.all().filter { it.direction == "out" && it.groupId.startsWith("local:") }
+        }
+        return localsCache
+    }
+
     private fun adoptLocalGroups(incoming: List<Message>): Map<String, String> {
         val adopted = mutableMapOf<String, String>()
-        val locals = store.all()
-            .filter { it.direction == "out" && it.groupId.startsWith("local:") }
-            .toMutableList()
+        val locals = localGroupSends().toMutableList()
         for (real in incoming) {
             if (real.direction != "out" || real.groupId.isEmpty() || real.groupId.startsWith("local:")) continue
             val match = locals.firstOrNull { local ->
@@ -277,12 +320,39 @@ class Repository(private val context: Context) {
 
     /** Removes pre-0.3.0 1:1 copies and duplicate records of gateway group messages. */
     private fun migrateLegacyGroups(incoming: List<Message>): List<Message> {
+        val groups = incoming.filter { it.isGroup }
+        if (groups.isEmpty()) return incoming
         val snapshot = store.all()
         val deleted = mutableSetOf<String>()
+        // Index only the direction+text and direction+subject keys that the
+        // incoming group rows can actually match, instead of the whole history.
+        val wantedText = HashSet<String>(groups.size * 2)
+        val wantedSubject = HashSet<String>()
+        for (message in groups) {
+            wantedText.add(message.direction + "\u0000" + message.text)
+            if (message.subject.isNotEmpty()) {
+                wantedSubject.add(message.direction + "\u0000" + message.subject)
+            }
+        }
+        val byText = HashMap<String, MutableList<Message>>()
+        val bySubject = HashMap<String, MutableList<Message>>()
+        for (old in snapshot) {
+            val textKey = old.direction + "\u0000" + old.text
+            if (textKey in wantedText) byText.getOrPut(textKey) { mutableListOf() }.add(old)
+            if (old.subject.isNotEmpty()) {
+                val subjectKey = old.direction + "\u0000" + old.subject
+                if (subjectKey in wantedSubject) bySubject.getOrPut(subjectKey) { mutableListOf() }.add(old)
+            }
+        }
         return incoming.map { message ->
             if (!message.isGroup) return@map message
             var merged = message
-            for (old in snapshot) {
+            val candidates = LinkedHashSet<Message>()
+            byText[message.direction + "\u0000" + message.text]?.let { candidates.addAll(it) }
+            if (message.subject.isNotEmpty()) {
+                bySubject[message.direction + "\u0000" + message.subject]?.let { candidates.addAll(it) }
+            }
+            for (old in candidates) {
                 if (old.key == message.key || old.direction != message.direction) continue
                 val sameId = old.id == message.id
                 if (!sameId && !sameLogicalGroupSend(old, message)) continue
@@ -313,7 +383,6 @@ class Repository(private val context: Context) {
     }
 
     data class EventOutcome(
-        val messages: List<Message>,
         val fullSync: Boolean,
         val adopted: Map<String, String> = emptyMap(),
     )
@@ -370,8 +439,9 @@ class Repository(private val context: Context) {
         val adopted = adoptLocalGroups(result)
         val migrated = migrateLegacyGroups(result)
         store.put(migrated.filterNot { it.conversationKey in adopted.keys })
+        store.trim()
         connected = true
-        return EventOutcome(result, fullSync, adopted)
+        return EventOutcome(fullSync, adopted)
     }
 
     fun checkConnection(account: Account, password: String): String {
@@ -392,6 +462,7 @@ class Repository(private val context: Context) {
         val gateway = gateway ?: return false
         return try {
             val health = gateway.health()
+            backend = health.backend
             connected = true
             health.backend == "google_voice" && health.capabilities.contains("event-stream")
         } catch (e: Exception) {

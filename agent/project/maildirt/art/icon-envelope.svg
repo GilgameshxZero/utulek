@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Hand-drawn outlined envelope with stamp, pebbles, grass, and twigs">
+  <rect width="1024" height="1024" fill="#fff"/>
+  <g fill="none" stroke="#000" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Envelope, drawn with a single constant line weight throughout. -->
+    <path d="M136 422 L712 162 Q741 149 753 179 L895 504 Q908 528 880 544 L301 802 Q275 816 258 789 L118 467 Q104 438 136 422 Z"/>
+    <!-- The flap is uninterrupted; its right edge runs all the way to the upper corner. -->
+    <path d="M119 443 L487 528 Q521 542 540 510 L731 163"/>
+    <!-- The two lower envelope folds. -->
+    <path d="M119 443 L436 519 L276 805"/>
+    <path d="M572 459 L896 520"/>
+    <!-- Stamp relocated to avoid covering any of the flap's lines. -->
+    <path d="M707 313 L761 290 L806 397 L752 420 Z"/>
+
+    <!-- Upper pebbles: larger details retained, tiny specks removed. -->
+    <path d="M115 70 Q122 51 142 58 Q155 65 150 82 Q143 96 122 91 Q111 88 115 70 Z"/>
+    <path d="M154 121 Q176 100 193 104 Q214 109 220 132 Q224 150 201 155 Q169 161 149 146 Q138 136 154 121 Z"/>
+    <path d="M284 74 Q284 54 302 48 Q322 42 338 58 L333 85 Q329 106 310 102 Q287 96 284 74 Z"/>
+    <path d="M570 77 Q574 56 597 52 Q608 52 610 70 Q612 89 592 96 Q571 100 570 77 Z"/>
+    <path d="M879 76 Q898 55 920 60 Q944 66 941 83 Q940 106 915 110 Q890 111 877 97 Q870 87 879 76 Z"/>
+
+    <!-- Upper twig. -->
+    <path d="M710 55 L751 48 L730 27 M751 48 L785 80 L774 94 L744 69 L698 79"/>
+
+    <!-- Left-side pebbles and grass. -->
+    <path d="M24 255 Q35 236 50 238 Q63 243 59 260 Q54 279 35 285 Q16 288 15 274 Q15 267 24 255 Z"/>
+    <path d="M66 319 Q79 298 95 307 Q109 320 99 338 Q88 353 73 347 Q60 338 66 319 Z"/>
+    <path d="M34 538 Q54 516 77 519 Q92 526 85 542 Q72 560 47 566 Q20 572 18 556 Q18 548 34 538 Z"/>
+    <path d="M112 582 Q121 577 133 592 Q141 606 132 612 Q120 617 111 605 Q103 591 112 582 Z"/>
+    <path d="M134 353 Q122 323 109 293 Q145 307 161 337 Q151 281 170 242 M156 335 Q171 310 176 288"/>
+    <path d="M303 259 Q300 217 302 176 Q322 214 324 250 Q328 221 342 202 M321 253 Q335 230 358 213"/>
+    <path d="M48 703 Q41 676 24 653 Q57 671 66 698 Q62 660 81 630 M67 700 Q75 678 93 661"/>
+
+    <!-- Right-side pebble and grass, fully inside the canvas. -->
+    <path d="M840 224 Q851 206 866 209 Q883 220 871 239 Q859 257 844 251 Q830 246 840 224 Z"/>
+    <path d="M912 347 Q921 309 924 225 Q941 274 933 316 Q955 280 979 261"/>
+    <path d="M972 498 Q983 483 995 496 Q1007 508 1003 523 Q995 535 984 526 Q969 518 972 498 Z"/>
+
+    <!-- Lower decorative elements, none clipped by canvas edges. -->
+    <path d="M566 745 Q581 728 597 736 Q620 746 619 764 Q618 784 596 782 Q578 779 562 762 Q551 752 566 745 Z"/>
+    <path d="M723 878 Q720 847 704 810 Q725 821 735 856 Q744 803 770 755 M741 867 Q760 829 788 813"/>
+    <path d="M187 903 Q152 870 139 836 Q127 803 112 777 M139 836 Q137 810 135 787 M154 862 Q127 847 105 837"/>
+    <path d="M898 720 Q921 705 935 688 L943 660 M935 688 Q964 683 981 665 M936 690 Q956 699 980 704"/>
+    <path d="M84 973 Q102 958 120 962 Q141 968 145 986 Q144 995 127 995 L81 995 Q70 984 84 973 Z"/>
+  </g>
+</svg>

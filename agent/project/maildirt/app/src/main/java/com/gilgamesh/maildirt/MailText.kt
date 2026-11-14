@@ -1,9 +1,5 @@
 package com.gilgamesh.maildirt
 
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 import javax.mail.internet.InternetAddress
 
 /** Pure text/address helpers shared by compose, drafts and replies. */
@@ -45,14 +41,12 @@ object MailText {
         }
     }
 
-    fun quotedBody(message: ParsedMessage): String = "\n\n\n" + quoteFor(message)
+    fun quotedBody(message: ParsedMessage): String = "\n\n" + quoteFor(message)
 
     fun quoteFor(message: ParsedMessage): String {
         val text = message.text?.takeIf { it.isNotBlank() }
             ?: message.html?.let { stripHtml(it) }.orEmpty()
-        val date = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
-            .apply { timeZone = TimeZone.getDefault() }
-            .format(Date(message.date))
+        val date = formatDateTime(message.date)
         return "On $date, ${message.from} wrote:\n" +
             text.lines().joinToString("\n") { "> $it" }
     }
@@ -91,14 +85,23 @@ object MailText {
     fun recipientLines(value: String): List<String> =
         value.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
 
-    fun stripHtml(html: String): String =
-        html.replace(Regex("(?i)<br\\s*/?>"), "\n")
-            .replace(Regex("(?i)</p>"), "\n")
-            .replace(Regex("(?s)<[^>]+>"), "")
+    fun stripHtml(html: String): String {
+        var text = html
+        text = text.replace(Regex("(?is)<style.*?</style>"), " ")
+        text = text.replace(Regex("(?is)<script.*?</script>"), " ")
+        text = text.replace(Regex("(?is)<head.*?</head>"), " ")
+        text = text.replace(Regex("(?s)<!--.*?-->"), " ")
+        Regex("(?is)<body[^>]*>(.*)</body>").find(text)?.let { text = it.groupValues[1] }
+        text = text.replace(Regex("(?i)<br\\s*/?>"), "\n")
+        text = text.replace(Regex("(?i)</(p|div|h[1-6]|li|tr|blockquote)>"), "\n")
+        text = text.replace(Regex("(?s)<[^>]+>"), " ")
+        return text
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
+            .replace("&#39;", "'")
             .trim()
+    }
 }
