@@ -1,6 +1,10 @@
 # Playwright workflow
 
-Use headless Playwright by default, including for signed-in tasks. The user authorizes reusing their existing cookies and other authentication session data in a separate headless browser without additional approval. Reuse only what the task needs, keep session data private, and remove temporary session copies after the task. Use the user's currently open browser or attach to their existing browser session only when they explicitly request it for the current task. If headless access is unavailable, explain the limitation and ask before using their open browser.
+Use headless Playwright by default, including for signed-in tasks. The user authorizes reusing their existing cookies and other authentication session data in a separate headless browser without additional approval. Reuse only what the task needs, keep session data private, and remove temporary session copies after the task.
+
+The user prefers headless Playwright with their copied cookies whenever a site is likely to resist plain fetching or require a signed-in session — marketplaces, search engines, social sites, and price trackers especially. Try that route before falling back to unauthenticated URL fetches or a search-engine proxy; only skip it when the session adds nothing to the page.
+
+Use the user's currently open browser or attach to their existing browser session only when they explicitly request it for the current task. If headless access is unavailable, explain the limitation and ask before using their open browser.
 
 Do not generate Playwright logs or log artifacts by default. Avoid enabling debug logging or saving browser, console, network, trace, video, or test-run output to log files. Keep routine Playwright output minimal. Generate logs or related artifacts only when the user explicitly asks for them or they are necessary to diagnose a specific issue.
 

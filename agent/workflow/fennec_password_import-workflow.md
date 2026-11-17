@@ -2,6 +2,8 @@
 
 Use when importing a browser password export (Chrome-style CSV) into Firefox for Android / Fennec F-Droid. Verified against Fennec 159.0.0 on Android 12.
 
+For the upstream half — exporting the CSV from the local Chromium profile and encrypting it into `monochrome/module/browser/browser.password.csv.tar.gpg` — see `workflow/chromium_password_sync-workflow.md`.
+
 ## The critical fact: there are two stores
 
 Fenix/Fennec keeps two unrelated login stores:

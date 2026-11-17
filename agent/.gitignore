@@ -30,5 +30,6 @@ storage_state.json
 *.log
 __pycache__/
 
-# Temporary comparison environments.
+# Temporary comparison environments and local task artifacts.
 /workspace/
+/.obj/
