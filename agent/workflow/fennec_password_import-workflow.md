@@ -88,3 +88,38 @@ For an imported local row:
 ## Verification limits
 
 The Passwords screen requires device unlock even when entries exist. DB-level verification (row counts, decrypting all `secFields`, hash match) is reliable. UI verification requires the device to be unlocked; skip it if the user is not present.
+
+## Editing the store through the Passwords UI (no root, release build)
+
+When the store must be filled by hand (release build, `allowBackup` off, no root), drive
+the UI with `adb shell input` and verify with dumps. Reliable helpers live in
+`.obj/fennec_push_2026-11-17/` (`fennec_ui.py`, `fennec_nav.py`, `add_by_dump.py`,
+`audit_fields.py`, `check_exists.py`, `repair_percent.py`, `unlock.py`).
+
+Traps, all observed:
+
+* **Silent duplicate failure.** Saving an `(origin, username)` that already exists does
+  nothing; logcat shows `LoginsApiException$InvalidRecord: reason=Login already exists`
+  and the form stays open. Treat "form did not close after Save" as "already present".
+* **Disabled Save.** Save is `enabled=false` until site, username and password are all
+  non-empty, so a missed field tap silently skips the row with no error. Filling fast
+  without a short sleep after each field tap loses rows.
+* **Draft retention.** BACK does not always discard a form; the next Add can arrive
+  pre-filled and typed text is appended, producing values like two concatenated user
+  UUIDs. Clear every field first: `input keyevent 123` then ~90x `input keyevent 67`.
+* **`%` is not escaped for you.** `input text` converts a literal `%s` into a space and
+  does **not** collapse `%%`, so never double `%` when quoting a password. Single-quote
+  the value for the remote shell and leave `%` alone.
+* **Masked add form, clear Edit form.** The add form shows `••••`, the Edit screen shows
+  the password in plaintext — the only places to compare or repair a stored value.
+* **Add row placement differs per device.** On some layouts it is a pinned bottom bar;
+  on others it sits at the end of the scroll flow and only pins once the list overflows.
+  Locate it from a dump instead of hardcoding until you have verified both states.
+* **Search is not a proof of absence.** It matches usernames as well as origins and
+  returns a limited result set, so a host that appears inside many usernames cannot be
+  used to prove a row is missing. Use a full-list scan (`audit_fields.py`) for proof.
+* **`uiautomator dump` wedges** when it collides with another dump or follows a burst of
+  input; retry with a timeout and `pkill -f uiautomator`. Long `adb shell` one-liners
+  (e.g. 130 chained `input swipe`s) are silently dropped — batch at 10-15.
+* **e-ink latency** makes each `input tap` cost ~1 s on Boer/Onyx hardware; size sleeps
+  to the device, not to the desktop.

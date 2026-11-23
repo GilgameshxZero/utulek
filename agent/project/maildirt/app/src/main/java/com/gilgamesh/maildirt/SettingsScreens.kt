@@ -148,6 +148,14 @@ internal fun SettingsScreen(vm: MainViewModel) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
             }
+            ValueRow(
+                title = "Watcher",
+                value = when {
+                    !WatcherStatus.active -> "Inactive"
+                    WatcherStatus.folderCount == 0 -> "No maildir"
+                    else -> "Active"
+                },
+            )
 
             SectionHeader("Cache")
             Column(Modifier.padding(horizontal = ScreenPadding)) {
@@ -394,7 +402,7 @@ internal fun SettingsScreen(vm: MainViewModel) {
             }
 
             Text(
-                "maildirt 0.6.0",
+                "maildirt 0.7.5",
                 fontSize = 11.sp,
                 fontStyle = FontStyle.Italic,
                 modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 16.dp),
@@ -683,4 +691,3 @@ internal fun IdentityEditorScreen(vm: MainViewModel, editor: Screen.IdentityEdit
         }
     }
 }
-

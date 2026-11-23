@@ -38,6 +38,12 @@ object OpenRequests {
     var pending: OpenRequest? by mutableStateOf(null)
 }
 
+/** Live watcher state, read by Settings (same process as the service). */
+object WatcherStatus {
+    var active by mutableStateOf(false)
+    var folderCount by mutableStateOf(0)
+}
+
 class MailNotificationService : Service() {
     private val failureHandler = CoroutineExceptionHandler { _, throwable ->
         Log.e(TAG, "notification watcher task failed", throwable)
@@ -56,6 +62,7 @@ class MailNotificationService : Service() {
         prefs = getSharedPreferences("notify", 0)
         createChannels()
         runCatching { startForeground(SERVICE_NOTIFICATION_ID, foregroundNotification()) }
+            .onSuccess { WatcherStatus.active = true }
             .onFailure {
                 Log.e(TAG, "could not start foreground watcher", it)
                 stopSelf()
@@ -74,6 +81,8 @@ class MailNotificationService : Service() {
     override fun onDestroy() {
         stopWatching()
         scope.cancel()
+        WatcherStatus.active = false
+        WatcherStatus.folderCount = 0
         super.onDestroy()
     }
 
@@ -92,28 +101,15 @@ class MailNotificationService : Service() {
             it.notifyOnNew && File(it.path, "new").isDirectory
         }
         if (folders.isEmpty()) {
+            WatcherStatus.folderCount = 0
             Log.d(TAG, "no maildir has notify on new")
             return
         }
-
-        for (folder in folders) {
-            val baselineKey = "baseline:${folder.path}"
-            if (!prefs.getBoolean(baselineKey, false)) {
-                val seen = loadSeen(folder.path)
-                for (relativePath in messageFiles(folder)) {
-                    val key = notificationKey(File(folder.path, relativePath))
-                    if (key != null) seen.add(key)
-                }
-                saveSeen(folder.path, seen)
-                prefs.edit().putBoolean(baselineKey, true).apply()
-            }
-        }
+        WatcherStatus.folderCount = folders.size
 
         val mask = FileObserver.CREATE or FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE or
             FileObserver.DELETE or FileObserver.MOVED_FROM
-        var watching = 0
         for (folder in folders) {
-            var watchedFolder = false
             for (sub in listOf("cur", "new")) {
                 val dir = File(folder.path, sub)
                 if (!dir.isDirectory) continue
@@ -130,26 +126,53 @@ class MailNotificationService : Service() {
                     }
                     observer.startWatching()
                     observers.add(observer)
-                    watchedFolder = true
                 }.onFailure { Log.e(TAG, "could not watch ${dir.absolutePath}", it) }
             }
-            if (watchedFolder) watching++
         }
 
-        Log.d(TAG, "watching ${folders.size} maildir(s), observers=$watching")
+        Log.d(TAG, "watching ${folders.size} maildir(s), observers=${observers.size}")
         scanAll()
 
-        // Periodic scanning is a fallback for storages where the file watcher cannot
-        // be set up at all; on working storages the observer delivers immediately.
-        if (watching == 0) {
-            val pollSeconds = config.notifyPollSeconds.coerceIn(30, 86_400)
-            Log.d(TAG, "watcher unavailable; polling every ${pollSeconds}s")
-            pollJob = scope.launch {
-                while (isActive) {
-                    delay(pollSeconds * 1000L)
-                    runCatching { scanAll() }
-                        .onFailure { Log.w(TAG, "poll scan failed", it) }
+        // Observers can go stale silently on emulated storage (no events at all),
+        // so a cheap directory-stamp watchdog always runs. It scans within
+        // WATCHDOG_MS of a change even when no observer event ever arrives, and
+        // still honours the configured check interval as a forced full scan.
+        pollJob = scope.launch {
+            watchdog(folders, config.notifyPollSeconds.coerceIn(30, 86_400))
+        }
+    }
+
+    private fun folderStamp(folder: MaildirFolder): Long {
+        var stamp = 17L
+        for (sub in listOf("cur", "new")) {
+            val dir = File(folder.path, sub)
+            stamp = stamp * 31 + dir.lastModified()
+            stamp = stamp * 31 + (dir.list()?.size ?: -1)
+        }
+        return stamp
+    }
+
+    private suspend fun CoroutineScope.watchdog(folders: List<MaildirFolder>, pollSeconds: Int) {
+        val stamps = HashMap<String, Long>()
+        for (folder in folders) stamps[folder.path] = folderStamp(folder)
+        var lastForced = System.currentTimeMillis()
+        while (isActive) {
+            delay(WATCHDOG_MS)
+            val now = System.currentTimeMillis()
+            var changed = false
+            for (folder in folders) {
+                val stamp = folderStamp(folder)
+                if (stamps[folder.path] != stamp) {
+                    stamps[folder.path] = stamp
+                    changed = true
                 }
+            }
+            val forced = now - lastForced >= pollSeconds * 1000L
+            if (changed || forced) {
+                lastForced = now
+                runCatching { scanAll() }
+                    .onFailure { Log.w(TAG, "watchdog scan failed", it) }
+                for (folder in folders) stamps[folder.path] = folderStamp(folder)
             }
         }
     }
@@ -159,6 +182,22 @@ class MailNotificationService : Service() {
         pollJob?.cancel()
         observers.forEach { runCatching { it.stopWatching() } }
         observers.clear()
+    }
+
+    /** Mark mail that predates the first run as already seen. */
+    private fun ensureBaseline(config: AppConfig) {
+        for (folder in config.folders) {
+            if (!folder.notifyOnNew) continue
+            val baselineKey = "baseline:${folder.path}"
+            if (prefs.getBoolean(baselineKey, false)) continue
+            val seen = loadSeen(folder.path)
+            for (relativePath in messageFiles(folder)) {
+                val key = notificationKey(File(folder.path, relativePath))
+                if (key != null) seen.add(key)
+            }
+            saveSeen(folder.path, seen)
+            prefs.edit().putBoolean(baselineKey, true).apply()
+        }
     }
 
     private fun messageFiles(folder: MaildirFolder): List<String> {
@@ -175,6 +214,7 @@ class MailNotificationService : Service() {
     @Synchronized
     private fun scanAll() {
         val config = ConfigStore(this).load()
+        ensureBaseline(config)
         val folders = config.folders.filter { it.notifyOnNew }
         val active = folders.mapTo(HashSet()) { it.path }
         // Withdraw anything still posted for a maildir that no longer notifies.
@@ -416,8 +456,20 @@ class MailNotificationService : Service() {
 
     private fun createChannels() {
         val manager = getSystemService(NotificationManager::class.java)
+        // Remove the channels older builds used for the foreground watcher.
+        manager.deleteNotificationChannel("service")
+        manager.deleteNotificationChannel("service_v2")
+        // The foreground service needs a notification, but it lives on its own
+        // channel: turning that channel off hides it while the watcher keeps
+        // running, exactly like Syncthing's persistent channel.
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_SERVICE, "Mail watcher", NotificationManager.IMPORTANCE_MIN),
+            NotificationChannel(CHANNEL_SERVICE, "Background watcher", NotificationManager.IMPORTANCE_MIN)
+                .apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
+                },
         )
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_SOUND, "New mail", NotificationManager.IMPORTANCE_HIGH),
@@ -446,8 +498,9 @@ class MailNotificationService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("maildirt")
-            .setContentText("Watching inbox for new mail")
+            .setContentText("Watching for new mail")
             .setOngoing(true)
+            .setSilent(true)
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
@@ -455,12 +508,13 @@ class MailNotificationService : Service() {
 
     companion object {
         private const val TAG = "MailNotify"
-        private const val ACTION_SCAN = "com.gilgamesh.maildirt.SCAN"
-        const val CHANNEL_SERVICE = "service"
+        const val CHANNEL_SERVICE = "watcher"
         const val CHANNEL_SOUND = "mail_sound"
         const val CHANNEL_SILENT = "mail_silent"
         const val CHANNEL_QUIET = "mail_quiet_v2"
         const val SERVICE_NOTIFICATION_ID = 1
+        private const val ACTION_SCAN = "com.gilgamesh.maildirt.SCAN"
+        private const val WATCHDOG_MS = 30_000L
 
         fun start(context: Context) {
             runCatching {

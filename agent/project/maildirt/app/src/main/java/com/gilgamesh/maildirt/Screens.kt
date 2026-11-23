@@ -26,7 +26,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1050,55 +1049,58 @@ private class ScrollAwareWebView(context: Context) : WebView(context) {
     }
 
     private fun scrollByPage(direction: Int) {
-        val page = (height - 48).coerceAtLeast(1)
+        val page = height.coerceAtLeast(1)
         scrollBy(0, direction * page)
     }
+}
+
+/**
+ * One page down/up, snapped to the item boundary at or before the page
+ * position so a swipe never lands mid-row. Absolute targets keep swipes at the
+ * top/bottom from accumulating a scroll backlog.
+ */
+private fun pageTarget(state: LazyListState, down: Boolean): Pair<Int, Int>? {
+    val info = state.layoutInfo
+    val visible = info.visibleItemsInfo
+    if (visible.isEmpty() || info.totalItemsCount == 0) return null
+    val viewport = info.viewportSize.height
+    if (viewport <= 0) return null
+    val first = visible.first()
+    val last = visible.last()
+
+    if (down) {
+        if (!state.canScrollForward) return null
+        val target = viewport.toFloat() - first.offset
+        val lastBottom = last.offset - first.offset + last.size
+        if (target >= lastBottom) {
+            // The page ends beyond the laid-out rows; step to the next item.
+            val average = visible.sumOf { it.size }.toFloat() / visible.size
+            val extra = ((target - lastBottom) / average).toInt()
+            val index = (last.index + 1 + extra).coerceAtMost(info.totalItemsCount - 1)
+            return index to 0
+        }
+        // Round the page distance down to the previous whole row.
+        val anchor = visible.lastOrNull { it.offset - first.offset <= target } ?: first
+        return anchor.index to 0
+    }
+
+    if (!state.canScrollBackward) return null
+    val average = visible.sumOf { it.size }.toFloat() / visible.size
+    val items = (viewport / average).toInt().coerceAtLeast(1)
+    return (first.index - items).coerceAtLeast(0) to 0
 }
 
 @Composable
 internal fun Modifier.pagedScroll(state: LazyListState): Modifier {
     val scope = rememberCoroutineScope()
-    val history = remember(state) { mutableListOf<Int>() }
     return this.pointerInput(state) {
         var total = 0f
         detectVerticalDragGestures(
             onDragStart = { total = 0f },
             onDragEnd = {
                 if (abs(total) > 40f) {
-                    val info = state.layoutInfo
-                    val visible = info.visibleItemsInfo
-                    if (visible.isNotEmpty() && info.totalItemsCount > 0) {
-                        val first = visible.first()
-                        val last = visible.last()
-                        val viewport = info.viewportSize.height
-                        val lastPartial = last.offset + last.size > viewport
-                        if (total < 0) {
-                            val target = when {
-                                lastPartial -> last.index
-                                last.index >= info.totalItemsCount - 1 -> null
-                                else -> last.index + 1
-                            }
-                            if (target != null && target != first.index) {
-                                history.add(first.index)
-                                if (history.size > 200) history.removeAt(0)
-                                scope.launch { state.scrollToItem(target) }
-                            }
-                        } else {
-                            val target = if (history.isNotEmpty()) {
-                                history.removeAt(history.lastIndex)
-                                    .takeIf { it < info.totalItemsCount }
-                            } else {
-                                val count = (last.index - first.index + 1).coerceAtLeast(1)
-                                when {
-                                    first.offset < 0 -> first.index
-                                    first.index <= 0 -> null
-                                    else -> (first.index - count).coerceAtLeast(0)
-                                }
-                            }
-                            if (target != null) {
-                                scope.launch { state.scrollToItem(target) }
-                            }
-                        }
+                    pageTarget(state, down = total < 0)?.let { (index, offset) ->
+                        scope.launch { state.scrollToItem(index, offset) }
                     }
                 }
                 total = 0f
@@ -1120,10 +1122,11 @@ internal fun Modifier.pagedScroll(state: ScrollState): Modifier {
         detectVerticalDragGestures(
             onDragStart = { total = 0f },
             onDragEnd = {
-                val page = (state.viewportSize - 48).coerceAtLeast(1)
-                if (abs(total) > 40f && state.maxValue > 0) {
+                if (abs(total) > 40f) {
+                    val page = state.viewportSize.coerceAtLeast(1)
                     val direction = if (total < 0) 1 else -1
-                    scope.launch { state.scrollBy(direction * page.toFloat()) }
+                    val target = (state.value + direction * page).coerceIn(0, state.maxValue)
+                    scope.launch { state.scrollTo(target) }
                 }
                 total = 0f
             },
