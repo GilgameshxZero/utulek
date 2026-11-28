@@ -25,8 +25,8 @@ android {
         applicationId = "com.gilgamesh.maildirt"
         minSdk = 28
         targetSdk = 35
-        versionCode = 43
-        versionName = "0.7.5"
+        versionCode = 46
+        versionName = "0.7.8"
     }
 
     signingConfigs {

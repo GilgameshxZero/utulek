@@ -68,6 +68,16 @@ object MailText {
                 .mapNotNull { it.address?.lowercase() }
         }.getOrDefault(emptyList())
 
+    /** Display name of the first valid address, falling back to its address. */
+    fun firstAddressLabel(value: String): String? =
+        runCatching {
+            InternetAddress.parse(value.replace('\n', ','), false)
+                .firstOrNull { !it.address.isNullOrBlank() }
+                ?.let { address ->
+                    address.personal?.trim()?.takeIf { it.isNotBlank() } ?: address.address
+                }
+        }.getOrNull()
+
     /** Comma-delimited token around [cursor], trimmed, with its replace range. */
     fun addressToken(text: String, cursor: Int): AddressToken {
         val caret = cursor.coerceIn(0, text.length)

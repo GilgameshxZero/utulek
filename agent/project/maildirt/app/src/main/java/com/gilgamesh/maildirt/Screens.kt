@@ -8,6 +8,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -638,16 +639,15 @@ private fun MessageRow(
     }
     val senderLabel = remember(entry.from, entry.to, fromSelf) {
         if (fromSelf) {
-            MailText.addressesOf(entry.to).firstOrNull() ?: entry.from
+            MailText.firstAddressLabel(entry.to) ?: entry.from
         } else {
             entry.from
         }
     }
-    val showLeading = (selectionMode && selected) || searchMatch
     ItemRow(
         onClick = onClick,
         onLongClick = onLongClick,
-        leading = if (showLeading) {
+        leading = if ((selectionMode && selected) || searchMatch) {
             {
                 if (selectionMode && selected) {
                     Icon(
@@ -655,10 +655,11 @@ private fun MessageRow(
                         contentDescription = "Selected",
                         modifier = Modifier.padding(end = 5.dp).size(18.dp),
                     )
-                } else if (searchMatch) {
+                } else {
                     Text(
                         "\u25B6",
                         fontSize = 10.sp,
+                        lineHeight = 20.sp,
                         modifier = Modifier.padding(end = 5.dp),
                     )
                 }
@@ -667,6 +668,9 @@ private fun MessageRow(
             null
         },
         title = {
+            if (entry.unread) {
+                Text("\u25CF", fontSize = 7.sp, modifier = Modifier.padding(end = 4.dp))
+            }
             if (fromSelf) {
                 Icon(
                     painter = painterResource(R.drawable.ic_send),
@@ -683,22 +687,27 @@ private fun MessageRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (entry.unread) {
-                Text("\u25CF", fontSize = 7.sp, modifier = Modifier.padding(start = 5.dp))
-            }
-            if (entry.hasAttachments) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_attachment),
-                    contentDescription = "Attachment",
-                    modifier = Modifier.padding(start = 5.dp).size(13.dp),
-                )
-            }
-            if (entry.replied) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_reply),
-                    contentDescription = "Replied",
-                    modifier = Modifier.padding(start = 4.dp).size(13.dp),
-                )
+            if (entry.hasAttachments || entry.replied) {
+                Row(
+                    modifier = Modifier.padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (entry.hasAttachments) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_attachment),
+                            contentDescription = "Attachment",
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    if (entry.replied) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_reply),
+                            contentDescription = "Replied",
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(6.dp))
             Text(
@@ -761,21 +770,6 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                 )
                             }
                         } else {
-                            val replyAll = vm.config.defaultReplyAll
-                            IconButton(
-                                onClick = { vm.replyCurrent(replyAll) },
-                                enabled = parsed != null,
-                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
-                            ) {
-                                Icon(
-                                    painter = painterResource(
-                                        if (replyAll) R.drawable.ic_reply_all else R.drawable.ic_reply,
-                                    ),
-                                    contentDescription = if (replyAll) "Reply all" else "Reply",
-                                    modifier = Modifier.size(22.dp),
-                                    tint = Color.White,
-                                )
-                            }
                             if (folder?.hasRole(FolderRole.ARCHIVE) == true) {
                                 IconButton(
                                     onClick = { vm.deleteCurrent() },
@@ -802,6 +796,21 @@ private fun MessageScreen(vm: MainViewModel, folderId: String) {
                                         tint = Color.White,
                                     )
                                 }
+                            }
+                            val replyAll = vm.config.defaultReplyAll
+                            IconButton(
+                                onClick = { vm.replyCurrent(replyAll) },
+                                enabled = parsed != null,
+                                modifier = Modifier.size(width = 44.dp, height = 52.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (replyAll) R.drawable.ic_reply_all else R.drawable.ic_reply,
+                                    ),
+                                    contentDescription = if (replyAll) "Reply all" else "Reply",
+                                    modifier = Modifier.size(22.dp),
+                                    tint = Color.White,
+                                )
                             }
                         }
                         Box {
@@ -956,6 +965,7 @@ private fun MessageWebView(
                 settings.useWideViewPort = false
                 settings.loadWithOverviewMode = false
                 settings.blockNetworkLoads = !remoteImages
+                overScrollMode = View.OVER_SCROLL_NEVER
                 this.paged = pagedScrolling
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
@@ -1049,8 +1059,13 @@ private class ScrollAwareWebView(context: Context) : WebView(context) {
     }
 
     private fun scrollByPage(direction: Int) {
-        val page = height.coerceAtLeast(1)
-        scrollBy(0, direction * page)
+        val page = (height * PAGE_FRACTION).toInt().coerceAtLeast(1)
+        val max = (computeVerticalScrollRange() - height).coerceAtLeast(0)
+        scrollTo(0, (scrollY + direction * page).coerceIn(0, max))
+    }
+
+    private companion object {
+        const val PAGE_FRACTION = 0.9f
     }
 }
 
@@ -1123,7 +1138,7 @@ internal fun Modifier.pagedScroll(state: ScrollState): Modifier {
             onDragStart = { total = 0f },
             onDragEnd = {
                 if (abs(total) > 40f) {
-                    val page = state.viewportSize.coerceAtLeast(1)
+                    val page = (state.viewportSize * 0.9f).toInt().coerceAtLeast(1)
                     val direction = if (total < 0) 1 else -1
                     val target = (state.value + direction * page).coerceIn(0, state.maxValue)
                     scope.launch { state.scrollTo(target) }
@@ -1145,6 +1160,13 @@ private fun GoToItemScreen(vm: MainViewModel, target: Screen.GoToItem) {
     var text by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val total = vm.messages.size
+    val current = if (total == 0) 0 else {
+        (vm.listState.firstVisibleItemIndex + 1).coerceIn(1, total)
+    }
+    val placeholder = if (total == 0) "No messages" else "1 to $total, currently $current"
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     Scaffold(
         topBar = {
@@ -1155,16 +1177,12 @@ private fun GoToItemScreen(vm: MainViewModel, target: Screen.GoToItem) {
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-            Text(
-                "Message number (1 to $total)",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Spacer(Modifier.height(10.dp))
             FormField(
                 value = text,
                 onValueChange = { value -> text = value.filter { it.isDigit() } },
-                label = "Item",
+                placeholder = placeholder,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.focusRequester(focusRequester),
             )
             if (error != null) {
                 Spacer(Modifier.height(8.dp))

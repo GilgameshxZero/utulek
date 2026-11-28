@@ -402,7 +402,7 @@ internal fun SettingsScreen(vm: MainViewModel) {
             }
 
             Text(
-                "maildirt 0.7.5",
+                "maildirt 0.7.8",
                 fontSize = 11.sp,
                 fontStyle = FontStyle.Italic,
                 modifier = Modifier.padding(horizontal = ScreenPadding, vertical = 16.dp),

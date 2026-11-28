@@ -47,6 +47,14 @@ import androidx.compose.runtime.setValue
 /** Shared visual language: one section header, form field, row and status block everywhere. */
 internal val ScreenPadding = 12.dp
 
+/** Matches the input text metrics so replacing the placeholder never shifts layout. */
+private val PlaceholderStyle = TextStyle(
+    fontSize = 16.sp,
+    lineHeight = 22.sp,
+    fontStyle = FontStyle.Italic,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
 @Composable
 internal fun SectionHeader(
     title: String,
@@ -148,6 +156,7 @@ internal fun FormField(
     minLines: Int = 1,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
@@ -176,17 +185,12 @@ internal fun FormField(
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth()) {
                             if (value.isEmpty() && placeholder != null) {
-                                Text(
-                                    placeholder,
-                                    fontSize = 16.sp,
-                                    lineHeight = 22.sp,
-                                    fontStyle = FontStyle.Italic,
-                                )
+                                Text(placeholder, style = PlaceholderStyle)
                             }
                             inner()
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = modifier.fillMaxWidth(),
                 )
             }
             trailing?.invoke()
@@ -236,12 +240,7 @@ internal fun FormValueField(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (value.text.isEmpty()) {
-                        Text(
-                            placeholder,
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            fontStyle = FontStyle.Italic,
-                        )
+                        Text(placeholder, style = PlaceholderStyle)
                     }
                     inner()
                 }
