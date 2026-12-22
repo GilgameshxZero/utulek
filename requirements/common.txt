@@ -12,6 +12,8 @@ dkimpy
 selenium
 flask
 magic-wormhole
+lxml
+cssselect
 
 # Style.
 yapf

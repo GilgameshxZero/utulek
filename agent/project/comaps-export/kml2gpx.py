@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 KML = "{http://www.opengis.net/kml/2.2}"
 GX = "{http://www.google.com/kml/ext/2.2}"
@@ -40,7 +41,9 @@ def num(v):
 
 
 def cdata(text):
-    return "<![CDATA[%s]]>" % text if "&" in text else text
+    if "&" in text or "<" in text:
+        return "<![CDATA[%s]]>" % text.replace("]]>", "]]]]><![CDATA[>")
+    return text
 
 
 def waypoints(kml_path):
@@ -57,7 +60,7 @@ def waypoints(kml_path):
         lon, lat = parts[0], parts[1]
         name = (pm.findtext(KML + "name") or "").strip()
         desc = (pm.findtext(KML + "description") or "").strip()
-        out.append('<wpt lat="%s" lon="%s">\n  <name>%s</name>\n' % (num(lat), num(lon), name))
+        out.append('<wpt lat="%s" lon="%s">\n  <name>%s</name>\n' % (num(lat), num(lon), escape(name)))
         if desc:
             out.append("  <desc>%s</desc>\n" % cdata(desc))
         out.append("</wpt>\n")
@@ -87,7 +90,7 @@ def tracks(kml_path):
                 pts.append((parts[1], parts[0], parts[2] if len(parts) > 2 else None, None))
         if not pts:
             continue
-        out.append("<trk>\n  <name>%s</name>\n" % name)
+        out.append("<trk>\n  <name>%s</name>\n" % escape(name))
         garmin = COLORS.get(color)
         if garmin and len(color) == 8:
             rgb = color[6:8] + color[4:6] + color[2:4]  # AABBGGRR -> RRGGBB

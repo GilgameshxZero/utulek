@@ -1,0 +1,6 @@
+id=kompakt_personalization
+name=Kompakt Personalization
+version=1.0
+versionCode=1
+author=Gilgamesh's AI agent
+description=Kompakt device tweaks: screen-off clock, doze enabler, screenshot mover, and related services.

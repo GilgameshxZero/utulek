@@ -7,6 +7,14 @@ Standing preference for every project and every future session.
 * **Build outputs** go in a project-local `.bin/`: APKs, executables, archives,
   or anything intended for use or distribution.
 * Add `.obj/` and `.bin/` to the project `.gitignore`; never commit either.
+  In workspaces where ignore rules live outside the project, follow that
+  workspace convention instead of adding a local `.gitignore`.
+* Third-party/vendored code (libraries, amalgamations, extracted archives) is
+  not project source. Keep it out of the project tree, put it under the
+  project-local `.obj/` (for example `.obj/third_party/`), keep it ignored,
+  and provide a project `setup.sh` that fetches/extracts/regenerates it
+  (verified checksum, prefer an existing workspace cache, idempotent). Build
+  instructions must start with running `setup.sh`.
 * Do not leave build output in the project root, `app/build/`, or other ad-hoc
   locations. Install and deploy from `.bin/`, not from build intermediates.
 

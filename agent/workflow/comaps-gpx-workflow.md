@@ -50,6 +50,8 @@ Force-stop the app before copying files out of it: CoMaps rewrites `place.kml`/`
 
 `kml2gpx.py` reproduces CoMaps' own GPX export byte for byte: `creator="CoMaps"`, the `gpxx` / `gpx_style` / `xsi` namespaces, `<metadata><name>` taken from the KML file's base name, per-track `<gpxx:DisplayColor>` plus `gpx_style:line` and `xsi:gpx` colours, and 6-decimal trimmed coordinates. The track conversion was verified identical to an app-exported `track.gpx`; treat any diff as a converter bug.
 
+Placemark names are XML-escaped and descriptions containing `&` or `<` are written as CDATA, so a bookmark like `W 36th St. & Hudson Blvd W` stays well-formed. Keep that escaping when changing the converter.
+
 Two consequences worth remembering:
 
 * Coordinates are printed with `%.6f` and trailing zeros trimmed. CoMaps itself rounds bookmarks through 32-bit floats on export, so its own files can differ from ours by up to ~5e-6° (~0.5 m) with no real change in position.
