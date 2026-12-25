@@ -1,0 +1,93 @@
+{
+  "newsboat": {
+    "version": "2.36.0",
+    "url": "https://newsboat.org/releases/2.36/newsboat-2.36.tar.xz",
+    "archive": "newsboat-2.36.tar.xz",
+    "sha256": "61a67a397cc9df7fbb7d73bb156e89e5b4a2b31fc9360e1e7384e710a2cf037a",
+    "extract_dir": "newsboat-2.36"
+  },
+  "stfl": {
+    "version": "bbb2404580e845df2556560112c8aefa27494d66",
+    "url": "https://github.com/newsboat/stfl/archive/bbb2404580e845df2556560112c8aefa27494d66.tar.gz",
+    "archive": "stfl-bbb2404.tar.gz",
+    "sha256": "c5e77dd2e40e14f0e68dd08df1f21cd1378d88d5001e7c1926ceb7c4a977ab86",
+    "extract_dir": "stfl-bbb2404580e845df2556560112c8aefa27494d66"
+  },
+  "ncurses": {
+    "version": "6.5",
+    "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.5.tar.gz",
+    "archive": "ncurses-6.5.tar.gz",
+    "sha256": "136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6",
+    "extract_dir": "ncurses-6.5"
+  },
+  "libiconv": {
+    "version": "1.19",
+    "url": "https://ftp.gnu.org/gnu/libiconv/libiconv-1.19.tar.gz",
+    "archive": "libiconv-1.19.tar.gz",
+    "sha256": "88dd96a8c0464eca144fc791ae60cd31cd8ee78321e67397e25fc095c4a19aa6",
+    "extract_dir": "libiconv-1.19"
+  },
+  "pcre2": {
+    "version": "10.46",
+    "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.46/pcre2-10.46.tar.gz",
+    "archive": "pcre2-10.46.tar.gz",
+    "sha256": "8d28d7f2c3b970c3a4bf3776bcbb5adfc923183ce74bc8df1ebaad8c1985bd07",
+    "extract_dir": "pcre2-10.46"
+  },
+  "zlib": {
+    "version": "1.3.1",
+    "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+    "archive": "zlib-1.3.1.tar.gz",
+    "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+    "extract_dir": "zlib-1.3.1"
+  },
+  "curl": {
+    "version": "8.14.1",
+    "url": "https://curl.se/download/curl-8.14.1.tar.xz",
+    "archive": "curl-8.14.1.tar.xz",
+    "sha256": "f4619a1e2474c4bbfedc88a7c2191209c8334b48fa1f4e53fd584cc12e9120dd",
+    "extract_dir": "curl-8.14.1"
+  },
+  "libxml2": {
+    "version": "2.9.14",
+    "url": "https://download.gnome.org/sources/libxml2/2.9/libxml2-2.9.14.tar.xz",
+    "archive": "libxml2-2.9.14.tar.xz",
+    "sha256": "60d74a257d1ccec0475e749cba2f21559e48139efba6ff28224357c7c798dfee",
+    "extract_dir": "libxml2-2.9.14"
+  },
+  "sqlite": {
+    "version": "3.46.1",
+    "url": "https://www.sqlite.org/2024/sqlite-autoconf-3460100.tar.gz",
+    "archive": "sqlite-autoconf-3460100.tar.gz",
+    "sha256": "67d3fe6d268e6eaddcae3727fce58fcc8e9c53869bdd07a0c61e38ddf2965071",
+    "extract_dir": "sqlite-autoconf-3460100"
+  },
+  "json_c": {
+    "version": "0.17",
+    "url": "https://s3.amazonaws.com/json-c_releases/releases/json-c-0.17.tar.gz",
+    "archive": "json-c-0.17.tar.gz",
+    "sha256": "7550914d58fb63b2c3546f3ccfbe11f1c094147bd31a69dcd23714d7956159e6",
+    "extract_dir": "json-c-0.17"
+  },
+  "llvm_mingw": {
+    "version": "20260908",
+    "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260908/llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64.tar.xz",
+    "archive": "llvm_mingw.tar.xz",
+    "sha256": "2258c745e3155870c80793f3e8c80b28fbde11b9ff73c4c78783635b3440b092",
+    "extract_dir": "llvm-mingw-20260908-ucrt-ubuntu-22.04-x86_64"
+  },
+  "rustup_init": {
+    "url": "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
+    "archive": "rustup-init",
+    "sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
+  },
+  "rust": {
+    "version": "1.101.0",
+    "channel": "1.101.0",
+    "target": "x86_64-pc-windows-gnu"
+  },
+  "cmake": {
+    "version": "4.5.1",
+    "pip_spec": "cmake==4.5.1"
+  }
+}

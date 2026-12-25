@@ -1,0 +1,259 @@
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -57,7 +57,11 @@
+ NEWSBOAT=newsboat
+ NEWSBOAT_SRCS:=$(shell cat mk/newsboat.deps)
+ NEWSBOAT_OBJS:=$(patsubst %.cpp,%.o,$(NEWSBOAT_SRCS))
++ifeq (,$(findstring mingw,$(CXX)))
+ NEWSBOAT_LIBS=-lboat -lnewsboat -lfilter -lpthread -lrsspp -ldl
++else
++NEWSBOAT_LIBS=-lboat -lnewsboat -lfilter -lpthread -lrsspp
++endif
+ 
+ RSSPPLIB_SRCS=$(sort $(wildcard rss/*.cpp))
+ RSSPPLIB_OBJS=$(patsubst rss/%.cpp,rss/%.o,$(RSSPPLIB_SRCS))
+@@ -66,7 +70,11 @@
+ PODBOAT=podboat
+ PODBOAT_SRCS:=$(shell cat mk/podboat.deps)
+ PODBOAT_OBJS:=$(patsubst %.cpp,%.o,$(PODBOAT_SRCS))
++ifeq (,$(findstring mingw,$(CXX)))
+ PODBOAT_LIBS=-lboat -lnewsboat -lfilter -lpthread -ldl
++else
++PODBOAT_LIBS=-lboat -lnewsboat -lfilter -lpthread
++endif
+ 
+ TEST_SRCS:=$(wildcard test/*.cpp test/test_helpers/*.cpp)
+ TEST_OBJS:=$(patsubst %.cpp,%.o,$(TEST_SRCS))
+@@ -105,8 +113,11 @@
+ endif
+ 
+ ifeq (, $(filter Linux GNU GNU/%, $(shell uname -s)))
++ifneq (,$(findstring mingw,$(CXX)))
++else
+ NEWSBOAT_LIBS+=-liconv -lintl
+ PODBOAT_LIBS+=-liconv -lintl
++endif
+ endif
+ 
+ # additional commands
+diff --git a/filter/Scanner.h b/filter/Scanner.h
+--- a/filter/Scanner.h
++++ b/filter/Scanner.h
+@@ -222,7 +222,7 @@
+ 	Token *tokens;    // list of tokens already peeked (first token is a dummy)
+ 	Token *pt;        // current peek token
+ 
+-	wchar_t ch;       // current input character
++	int ch;            // current input character (holds EoF on 16-bit wchar_t hosts)
+ 
+ 	int pos;          // byte position of current character
+ 	int charPos;      // position by unicode characters starting with 0
+diff --git a/include/regexowner.h b/include/regexowner.h
+--- a/include/regexowner.h
++++ b/include/regexowner.h
+@@ -2,7 +2,12 @@
+ #define NEWSBOAT_REGEXOWNER_H_
+ 
+ #include <memory>
++#ifdef _WIN32
++#define PCRE2_CODE_UNIT_WIDTH 8
++#include <pcre2posix.h>
++#else
+ #include <regex.h>
++#endif
+ #include <string>
+ #include <sys/types.h>
+ #include <utility>
+diff --git a/newsboat.cpp b/newsboat.cpp
+--- a/newsboat.cpp
++++ b/newsboat.cpp
+@@ -246,13 +246,19 @@
+ 	}
+ }
+ 
++#ifdef _WIN32
++static int newsboat_main(int argc, char* argv[])
++#else
+ int main(int argc, char* argv[])
++#endif
+ {
+ 	rs_setup_human_panic();
+ 	utils::initialize_ssl_implementation();
+ 
+ 	setlocale(LC_CTYPE, "");
++#ifndef _WIN32
+ 	setlocale(LC_MESSAGES, "");
++#endif
+ 
+ 	textdomain(PACKAGE);
+ 	bindtextdomain(PACKAGE, LOCALEDIR);
+@@ -314,3 +320,40 @@
+ 
+ 	return ret;
+ }
++
++#ifdef _WIN32
++#include <windows.h>
++
++int main(int argc, char* argv[])
++{
++	return newsboat_main(argc, argv);
++}
++
++int wmain(int argc, wchar_t* argv[])
++{
++	SetConsoleOutputCP(CP_UTF8);
++	SetConsoleCP(CP_UTF8);
++	std::vector<std::string> utf8_args;
++	utf8_args.reserve(argc);
++	for (int i = 0; i < argc; ++i) {
++		const int needed = WideCharToMultiByte(CP_UTF8, 0, argv[i], -1,
++				nullptr, 0, nullptr, nullptr);
++		if (needed <= 0) {
++			utf8_args.emplace_back();
++			continue;
++		}
++		std::string value(static_cast<size_t>(needed - 1), '\0');
++		if (needed > 1) {
++			WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, &value[0],
++				needed, nullptr, nullptr);
++		}
++		utf8_args.push_back(std::move(value));
++	}
++	std::vector<char*> argv_utf8;
++	argv_utf8.reserve(utf8_args.size());
++	for (auto& arg : utf8_args) {
++		argv_utf8.push_back(&arg[0]);
++	}
++	return newsboat_main(static_cast<int>(argv_utf8.size()), argv_utf8.data());
++}
++#endif
+diff --git a/podboat.cpp b/podboat.cpp
+--- a/podboat.cpp
++++ b/podboat.cpp
+@@ -13,13 +13,19 @@
+ 
+ using namespace podboat;
+ 
++#ifdef _WIN32
++static int podboat_main(int argc, char* argv[])
++#else
+ int main(int argc, char* argv[])
++#endif
+ {
+ 	rs_setup_human_panic();
+ 	utils::initialize_ssl_implementation();
+ 
+ 	setlocale(LC_CTYPE, "");
++#ifndef _WIN32
+ 	setlocale(LC_MESSAGES, "");
++#endif
+ 
+ 	textdomain(PACKAGE);
+ 	bindtextdomain(PACKAGE, LOCALEDIR);
+@@ -44,3 +50,40 @@
+ 		::exit(EXIT_FAILURE);
+ 	}
+ }
++
++#ifdef _WIN32
++#include <windows.h>
++
++int main(int argc, char* argv[])
++{
++	return podboat_main(argc, argv);
++}
++
++int wmain(int argc, wchar_t* argv[])
++{
++	SetConsoleOutputCP(CP_UTF8);
++	SetConsoleCP(CP_UTF8);
++	std::vector<std::string> utf8_args;
++	utf8_args.reserve(argc);
++	for (int i = 0; i < argc; ++i) {
++		const int needed = WideCharToMultiByte(CP_UTF8, 0, argv[i], -1,
++				nullptr, 0, nullptr, nullptr);
++		if (needed <= 0) {
++			utf8_args.emplace_back();
++			continue;
++		}
++		std::string value(static_cast<size_t>(needed - 1), '\0');
++		if (needed > 1) {
++			WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, &value[0],
++				needed, nullptr, nullptr);
++		}
++		utf8_args.push_back(std::move(value));
++	}
++	std::vector<char*> argv_utf8;
++	argv_utf8.reserve(utf8_args.size());
++	for (auto& arg : utf8_args) {
++		argv_utf8.push_back(&arg[0]);
++	}
++	return podboat_main(static_cast<int>(argv_utf8.size()), argv_utf8.data());
++}
++#endif
+diff --git a/rss/rssparser.cpp b/rss/rssparser.cpp
+--- a/rss/rssparser.cpp
++++ b/rss/rssparser.cpp
+@@ -48,10 +48,14 @@
+ 				if (ptr[0] == '+') {
+ 					offs = -offs;
+ 				}
++#ifndef _WIN32
+ 				stm.tm_gmtoff = offs;
++#endif
+ 			}
+ 		} else if (ptr[0] == 'Z') {
++#ifndef _WIN32
+ 			stm.tm_gmtoff = 0;
++#endif
+ 		}
+ 	}
+ 
+diff --git a/src/controller.cpp b/src/controller.cpp
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -105,8 +105,10 @@
+ int Controller::run(const CliArgsParser& args)
+ {
+ 	::signal(SIGINT, View::ctrl_c_action);
++#ifndef _WIN32
+ 	::signal(SIGPIPE, ignore_signal);
+ 	::signal(SIGHUP, sighup_action);
++#endif
+ 
+ 	refresh_on_start = args.refresh_on_start();
+ 
+@@ -930,7 +932,22 @@
+ std::string Controller::write_temporary_item(std::shared_ptr<RssItem> item)
+ {
+ 	char filename[_POSIX_PATH_MAX];
+-	char* tmpdir = getenv("TMPDIR");
++	const char* tmpdir = getenv("TMPDIR");
++#ifdef _WIN32
++	if (tmpdir == nullptr) {
++		tmpdir = getenv("TEMP");
++	}
++	if (tmpdir == nullptr) {
++		tmpdir = getenv("TMP");
++	}
++	if (tmpdir == nullptr) {
++		tmpdir = ".";
++	}
++	snprintf(filename,
++		sizeof(filename),
++		"%s/newsboat-article.XXXXXX",
++		tmpdir);
++#else
+ 	if (tmpdir != nullptr) {
+ 		snprintf(filename,
+ 			sizeof(filename),
+@@ -941,6 +958,7 @@
+ 			sizeof(filename),
+ 			"/tmp/newsboat-article.XXXXXX");
+ 	}
++#endif
+ 	int fd = mkstemp(filename);
+ 	if (fd != -1) {
+ 		write_item(item, filename);

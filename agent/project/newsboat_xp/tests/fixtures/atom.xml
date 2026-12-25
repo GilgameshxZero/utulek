@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>Fixture Atom</title>
+<link href="http://example.invalid/atom"/>
+<id>http://example.invalid/atom</id>
+<updated>2026-12-21T12:00:00Z</updated>
+<entry>
+<title>Atom entry one</title>
+<link href="http://example.invalid/atom/one"/>
+<id>fixture-atom-1</id>
+<updated>2026-12-21T12:00:00Z</updated>
+<summary>Atom summary containing Grüße and 日本語.</summary>
+</entry>
+</feed>

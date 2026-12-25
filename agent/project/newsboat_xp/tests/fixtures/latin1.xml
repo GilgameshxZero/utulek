@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<rss version="2.0">
+<channel>
+<title>Latin-1 Fixture</title>
+<link>http://example.invalid/latin1</link>
+<description>Latin-1 feed</description>
+<item>
+<title>Caf</title>
+<link>http://example.invalid/latin1/one</link>
+<guid>fixture-latin1-1</guid>
+<pubDate>Fri, 18 Dec 2026 07:00:00 +0000</pubDate>
+<description>caf&#233; na&#239;ve</description>
+</item>
+</channel>
+</rss>

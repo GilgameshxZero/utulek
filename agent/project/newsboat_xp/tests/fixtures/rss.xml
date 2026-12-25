@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+<title>Fixture RSS</title>
+<link>http://example.invalid/rss</link>
+<description>Local RSS fixture</description>
+<item>
+<title>First fixture article</title>
+<link>http://example.invalid/rss/first</link>
+<guid>fixture-rss-1</guid>
+<pubDate>Mon, 21 Dec 2026 10:00:00 +0000</pubDate>
+<description>First body with Grüße, 日本語 and an emoji 😀.</description>
+</item>
+<item>
+<title>Second fixture article</title>
+<link>http://example.invalid/rss/second</link>
+<guid>fixture-rss-2</guid>
+<pubDate>Sun, 20 Dec 2026 09:30:00 +0000</pubDate>
+<description>&lt;p&gt;Second body with &lt;b&gt;markup&lt;/b&gt; and a link &lt;a href="http://example.invalid/second"&gt;here&lt;/a&gt;.&lt;/p&gt;</description>
+</item>
+<item>
+<title>Third fixture article</title>
+<link>http://example.invalid/rss/third</link>
+<guid>fixture-rss-3</guid>
+<pubDate>Sat, 19 Dec 2026 08:15:00 +0000</pubDate>
+<enclosure url="http://10.8.40.42:18080/audio.wav" type="audio/mpeg" length="16"/>
+<description>Third body.</description>
+</item>
+</channel>
+</rss>

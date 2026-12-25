@@ -15,6 +15,11 @@ Standing preference for every project and every future session.
   and provide a project `setup.sh` that fetches/extracts/regenerates it
   (verified checksum, prefer an existing workspace cache, idempotent). Build
   instructions must start with running `setup.sh`.
+* Keep only concise required third-party license notices in the tracked tree.
+  Do not copy multi-megabyte toolchain copyright dumps or full license
+  databases into the project: they dominate pending-change line counts
+  (e.g. Rust's `COPYRIGHT.html` files were ~345k lines) and can always be
+  regenerated from the pinned toolchain downloaded by `setup.sh`.
 * Do not leave build output in the project root, `app/build/`, or other ad-hoc
   locations. Install and deploy from `.bin/`, not from build intermediates.
 

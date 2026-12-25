@@ -1,0 +1,4 @@
+{{HOST}}/rss.xml
+{{HOST}}/atom.xml
+{{HOST}}/latin1.xml
+"query:Unread:unread = \"yes\""

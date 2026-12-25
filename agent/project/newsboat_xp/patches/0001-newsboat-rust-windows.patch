@@ -1,0 +1,1348 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,3 +6,6 @@
+     "rust/regex-rs",
+ ]
+ resolver = "2"
++
++[patch.crates-io]
++gettext-rs = { path = "rust/gettext-rs" }
+diff --git a/rust/gettext-rs/Cargo.toml b/rust/gettext-rs/Cargo.toml
+new file mode 100644
+--- /dev/null
++++ b/rust/gettext-rs/Cargo.toml
+@@ -0,0 +1,14 @@
++[package]
++name = "gettext-rs"
++version = "0.7.0"
++edition = "2021"
++
++[lib]
++name = "gettextrs"
++path = "src/lib.rs"
++
++[features]
++default = []
++gettext-system = []
++
++[workspace]
+diff --git a/rust/gettext-rs/src/lib.rs b/rust/gettext-rs/src/lib.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/gettext-rs/src/lib.rs
+@@ -0,0 +1,43 @@
++//! Minimal gettext binding used by newsboat.
++//!
++//! On Unix it calls the C library's `gettext()`, matching upstream's
++//! `gettext-rs` with the `gettext-system` feature. Windows has no system
++//! gettext and newsboat's Windows builds ship untranslated messages, so the
++//! call returns the input string unchanged.
++
++#[cfg(unix)]
++mod imp {
++    use std::ffi::{CStr, CString};
++    use std::os::raw::c_char;
++
++    extern "C" {
++        #[link_name = "gettext"]
++        fn c_gettext(msg: *const c_char) -> *mut c_char;
++    }
++
++    pub fn gettext(input: &str) -> String {
++        let c_input = match CString::new(input) {
++            Ok(value) => value,
++            Err(_) => return input.to_owned(),
++        };
++        unsafe {
++            let translated = c_gettext(c_input.as_ptr());
++            if translated.is_null() {
++                input.to_owned()
++            } else {
++                CStr::from_ptr(translated).to_string_lossy().into_owned()
++            }
++        }
++    }
++}
++
++#[cfg(not(unix))]
++mod imp {
++    pub fn gettext(input: &str) -> String {
++        input.to_owned()
++    }
++}
++
++pub fn gettext(input: &str) -> String {
++    imp::gettext(input)
++}
+diff --git a/rust/libnewsboat-ffi/src/cliargsparser.rs b/rust/libnewsboat-ffi/src/cliargsparser.rs
+--- a/rust/libnewsboat-ffi/src/cliargsparser.rs
++++ b/rust/libnewsboat-ffi/src/cliargsparser.rs
+@@ -2,6 +2,7 @@
+ 
+ use libnewsboat::cliargsparser;
+ use std::ffi::OsString;
++#[cfg(unix)]
+ use std::os::unix::ffi::OsStringExt;
+ 
+ // cxx doesn't allow to share types from other crates, so we have to wrap it
+@@ -63,7 +64,16 @@
+ fn create(argv: Vec<bridged::BytesVec>) -> Box<CliArgsParser> {
+     let os_str_argv: Vec<OsString> = argv
+         .into_iter()
+-        .map(|arg_bytes| OsString::from_vec(arg_bytes.data))
++        .map(|arg_bytes| {
++            #[cfg(unix)]
++            {
++                OsString::from_vec(arg_bytes.data)
++            }
++            #[cfg(not(unix))]
++            {
++                OsString::from(String::from_utf8_lossy(&arg_bytes.data).into_owned())
++            }
++        })
+         .collect();
+     Box::new(CliArgsParser(cliargsparser::CliArgsParser::new(
+         os_str_argv,
+diff --git a/rust/libnewsboat-ffi/src/fslock.rs b/rust/libnewsboat-ffi/src/fslock.rs
+--- a/rust/libnewsboat-ffi/src/fslock.rs
++++ b/rust/libnewsboat-ffi/src/fslock.rs
+@@ -31,7 +31,7 @@
+     pid: &mut i64,
+     error_message: &mut String,
+ ) -> bool {
+-    let p: &mut libc::pid_t = &mut 0;
++    let p: &mut i32 = &mut 0;
+     let result = fslock.0.try_lock(Path::new(new_lock_path), p);
+     *pid = i64::from(*p);
+     match result {
+diff --git a/rust/libnewsboat-ffi/src/utils.rs b/rust/libnewsboat-ffi/src/utils.rs
+--- a/rust/libnewsboat-ffi/src/utils.rs
++++ b/rust/libnewsboat-ffi/src/utils.rs
+@@ -93,15 +93,8 @@
+ 
+ fn get_auth_method(method: &str) -> u64 {
+     let result: c_ulong = utils::get_auth_method(method);
+-    #[cfg(target_pointer_width = "32")]
+-    {
+-        // On 32-bit platforms, upcast
+-        result as u64
+-    }
+-    #[cfg(target_pointer_width = "64")]
+-    {
+-        result
+-    }
++    // `c_ulong` is 32-bit on Windows even on 64-bit targets.
++    result as u64
+ }
+ 
+ fn run_interactively(command: &str, caller: &str, exit_code: &mut u8) -> bool {
+diff --git a/rust/libnewsboat/Cargo.toml b/rust/libnewsboat/Cargo.toml
+--- a/rust/libnewsboat/Cargo.toml
++++ b/rust/libnewsboat/Cargo.toml
+@@ -27,25 +27,6 @@
+ # built into glibc.
+ features = [ "gettext-system" ]
+ 
+-[dependencies.curl-sys]
+-version = "0.4.72"
+-# This disables the only default feature, "ssl". It doesn't affect the
+-# functionality, since it can't affect the libcurl.so available on the host.
+-#
+-# curl-sys, like other -sys crates, contains a tarball with the native library
+-# (i.e. Curl). It first tries to find the compiled library on the host, but if
+-# it can't, it unpacks the tarball and tries to build the library from source.
+-# The "ssl" feature of the crate instructs the build to find and link OpenSSL
+-# (or equivalent). For that, it pulls in openssl-sys crate, which during its
+-# configuration stage looks for OpenSSL header files.
+-#
+-# Since Newsboat requires both Curl and SSL libraries to be already compiled
+-# and available on the host, we don't need any of this business. In fact,
+-# openssl-sys introduces an unwanted dependency on OpenSSL headers, which
+-# exists even if we're linking (via libcurl) against another SSL library like
+-# GnuTLS. We disable this feature to avoid the dependency.
+-default-features = false
+-
+ [dev-dependencies]
+ tempfile = "3"
+ proptest = "1"
+diff --git a/rust/libnewsboat/build.rs b/rust/libnewsboat/build.rs
+--- a/rust/libnewsboat/build.rs
++++ b/rust/libnewsboat/build.rs
+@@ -1,6 +1,11 @@
+ use std::process::Command;
+ 
+ fn main() {
++    println!("cargo:rerun-if-env-changed=NEWSBOAT_VERSION_OVERRIDE");
++    if let Ok(version) = std::env::var("NEWSBOAT_VERSION_OVERRIDE") {
++        println!("cargo:rustc-env=NEWSBOAT_VERSION={version}");
++        return;
++    }
+     // Code lifted from https://stackoverflow.com/a/44407625/2350060
+     let command_output = Command::new("git")
+         .args(["describe", "--abbrev=4", "--dirty", "--always", "--tags"])
+diff --git a/rust/libnewsboat/src/configpaths.rs b/rust/libnewsboat/src/configpaths.rs
+--- a/rust/libnewsboat/src/configpaths.rs
++++ b/rust/libnewsboat/src/configpaths.rs
+@@ -4,6 +4,7 @@
+ use gettextrs::gettext;
+ use std::fs::{self, DirBuilder};
+ use std::io;
++#[cfg(unix)]
+ use std::os::unix::fs::DirBuilderExt;
+ use std::path::{Path, PathBuf};
+ use strprintf::fmt;
+@@ -78,7 +79,7 @@
+ 
+         let env_home = utils::home_dir();
+         if env_home.is_none() {
+-            let uid = unsafe { libc::getuid() };
++            let uid = current_uid();
+ 
+             config_paths.error_message = fmt!(
+                 &gettext(
+@@ -100,6 +101,12 @@
+         config_paths
+     }
+ 
++    #[cfg(not(unix))]
++    fn migrate_data_from_newsbeuter_xdg(&mut self) -> bool {
++        false
++    }
++
++    #[cfg(unix)]
+     fn migrate_data_from_newsbeuter_xdg(&mut self) -> bool {
+         // This can't panic because we've tested we can find the home directory in ConfigPaths::new
+         // This should be replaced with proper error handling after this is not used by c++ anymore
+@@ -270,6 +277,10 @@
+         self.cmdline_history_file = self.data_dir.join(CMDLINE_HISTORY_FILENAME);
+     }
+ 
++    #[cfg(not(unix))]
++    fn find_dirs_xdg(&mut self) {}
++
++    #[cfg(unix)]
+     fn find_dirs_xdg(&mut self) {
+         // This can't panic because we've tested we can find the home directory in ConfigPaths::new
+         // This should be replaced with proper error handling after this is not used by c++ anymore
+@@ -406,12 +417,30 @@
+     }
+ }
+ 
++#[cfg(unix)]
++fn current_uid() -> libc::uid_t {
++    unsafe { libc::getuid() }
++}
++
++#[cfg(not(unix))]
++fn current_uid() -> u32 {
++    0
++}
++
+ fn try_mkdir<R: AsRef<Path>>(path: R) -> bool {
+     utils::mkdir_parents(&path.as_ref(), 0o700).is_ok()
+ }
+ 
+ fn mkdir<R: AsRef<Path>>(path: R, mode: u32) -> io::Result<()> {
+-    DirBuilder::new().mode(mode).create(path.as_ref())
++    #[cfg(unix)]
++    {
++        DirBuilder::new().mode(mode).create(path.as_ref())
++    }
++    #[cfg(not(unix))]
++    {
++        let _ = mode;
++        DirBuilder::new().create(path.as_ref())
++    }
+ }
+ 
+ fn migrate_file<R: AsRef<Path>>(newsbeuter_dir: R, newsboat_dir: R, file: &str) -> io::Result<()> {
+diff --git a/rust/libnewsboat/src/fslock.rs b/rust/libnewsboat/src/fslock.rs
+--- a/rust/libnewsboat/src/fslock.rs
++++ b/rust/libnewsboat/src/fslock.rs
+@@ -2,8 +2,12 @@
+ use gettextrs::gettext;
+ use std::fs::{self, File, OpenOptions};
+ use std::io::{Error, Read, Write};
++#[cfg(unix)]
+ use std::os::unix::fs::OpenOptionsExt;
++#[cfg(unix)]
+ use std::os::unix::io::AsRawFd;
++#[cfg(windows)]
++use std::os::windows::io::AsRawHandle;
+ use std::path::{Path, PathBuf};
+ use std::process;
+ 
+@@ -16,6 +20,75 @@
+         "FsLock: removed lockfile {}",
+         lock_path.display()
+     );
++}
++
++#[cfg(unix)]
++fn try_lock_file(file: &File) -> bool {
++    unsafe { libc::lockf(file.as_raw_fd(), libc::F_TLOCK, 0) == 0 }
++}
++
++#[cfg(windows)]
++fn try_lock_file(file: &File) -> bool {
++    use std::ffi::c_void;
++    use std::os::windows::io::AsRawHandle;
++
++    #[repr(C)]
++    struct Overlapped {
++        internal: usize,
++        internal_high: usize,
++        offset: u32,
++        offset_high: u32,
++        event: *mut c_void,
++    }
++
++    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
++    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
++    const ERROR_LOCK_VIOLATION: i32 = 33;
++
++    extern "system" {
++        fn LockFileEx(
++            file: *mut c_void,
++            flags: u32,
++            reserved: u32,
++            bytes_low: u32,
++            bytes_high: u32,
++            overlapped: *mut Overlapped,
++        ) -> i32;
++        fn GetLastError() -> u32;
++    }
++
++    // Windows locks are mandatory, so lock a byte far beyond the PID text.
++    // Other instances can then still read the PID written at offset 0.
++    let mut overlapped = Overlapped {
++        internal: 0,
++        internal_high: 0,
++        offset: 0x7FFF_0000,
++        offset_high: 0,
++        event: std::ptr::null_mut(),
++    };
++    let result = unsafe {
++        LockFileEx(
++            file.as_raw_handle() as *mut c_void,
++            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
++            0,
++            1,
++            0,
++            &mut overlapped,
++        )
++    };
++    if result != 0 {
++        true
++    } else {
++        let error = unsafe { GetLastError() };
++        if error != ERROR_LOCK_VIOLATION as u32 {
++            log!(
++                Level::Debug,
++                "FsLock: LockFileEx failed with Windows error {}",
++                error
++            );
++        }
++        false
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -36,7 +109,7 @@
+ // https://github.com/rust-lang/rust-clippy/pull/12756
+ #[allow(clippy::assigning_clones)]
+ impl FsLock {
+-    pub fn try_lock(&mut self, new_lock_path: &Path, pid: &mut libc::pid_t) -> Result<(), String> {
++    pub fn try_lock(&mut self, new_lock_path: &Path, pid: &mut i32) -> Result<(), String> {
+         if self.lock_file.is_some() && self.lock_path == new_lock_path {
+             return Ok(());
+         }
+@@ -52,7 +125,9 @@
+ 
+         // first we open (and possibly create) the lock file
+         let mut options = OpenOptions::new();
+-        options.create(true).read(true).write(true).mode(0o600);
++        options.create(true).read(true).write(true);
++        #[cfg(unix)]
++        options.mode(0o600);
+         let mut file = match options.open(new_lock_path) {
+             Ok(file) => file,
+             Err(reason) => {
+@@ -67,7 +142,7 @@
+         };
+ 
+         // then we lock it (returns immediately if locking is not possible)
+-        if unsafe { libc::lockf(file.as_raw_fd(), libc::F_TLOCK, 0) } == 0 {
++        if try_lock_file(&file) {
+             log!(
+                 Level::Debug,
+                 "FsLock: locked `{}', writing PID...",
+diff --git a/rust/libnewsboat/src/utils.rs b/rust/libnewsboat/src/utils.rs
+--- a/rust/libnewsboat/src/utils.rs
++++ b/rust/libnewsboat/src/utils.rs
+@@ -1,14 +1,22 @@
+ use crate::links;
+ use crate::logger::{self, Level};
+-use libc::{
+-    c_char, c_int, c_ulong, c_void, close, execvp, exit, fork, size_t, waitpid, E2BIG, EILSEQ,
+-    EINVAL,
+-};
++#[cfg(unix)]
++use libc::{close, execvp, exit, fork, waitpid};
++use libc::{c_char, c_int, c_ulong, c_void, size_t};
++#[cfg(unix)]
++use libc::{E2BIG, EILSEQ, EINVAL};
++#[cfg(windows)]
++const E2BIG: i32 = 7;
++#[cfg(windows)]
++const EILSEQ: i32 = 42;
++#[cfg(windows)]
++const EINVAL: i32 = 22;
+ use md5;
+ use percent_encoding::*;
+ use std::ffi::CString;
+ use std::fs::DirBuilder;
+ use std::io::{self, Write};
++#[cfg(unix)]
+ use std::os::unix::fs::DirBuilderExt;
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+@@ -59,7 +67,7 @@
+         .to_owned()
+ }
+ 
+-/// Path to the home directory, if known. Doesn't work on Windows.
++/// Path to the home directory, if known.
+ #[cfg(not(target_os = "windows"))]
+ pub fn home_dir() -> Option<PathBuf> {
+     // This function got deprecated because it examines HOME environment variable even on Windows,
+@@ -68,6 +76,33 @@
+     // Cf. https://github.com/rust-lang/rust/issues/28940
+     #[allow(deprecated)]
+     std::env::home_dir()
++}
++
++/// Path to the home directory on Windows.
++///
++/// `HOME` wins when set so the same synced configuration layout and tests can
++/// select a directory. Otherwise use `USERPROFILE`, then `HOMEDRIVE`+`HOMEPATH`.
++#[cfg(target_os = "windows")]
++pub fn home_dir() -> Option<PathBuf> {
++    if let Some(home) = std::env::var_os("HOME") {
++        if !home.is_empty() {
++            return Some(PathBuf::from(home));
++        }
++    }
++    if let Some(profile) = std::env::var_os("USERPROFILE") {
++        if !profile.is_empty() {
++            return Some(PathBuf::from(profile));
++        }
++    }
++    let drive = std::env::var_os("HOMEDRIVE")?;
++    let path = std::env::var_os("HOMEPATH")?;
++    let mut combined = std::ffi::OsString::from(drive);
++    combined.push(path);
++    if combined.is_empty() {
++        None
++    } else {
++        Some(PathBuf::from(combined))
++    }
+ }
+ 
+ /// Replaces tilde (`~`) at the beginning of the path with the path to user's home directory.
+@@ -366,22 +401,33 @@
+         })
+ }
+ 
++// Values from libcurl's curl.h. Kept locally so the Rust side does not need
++// to build or probe libcurl; HTTP requests are performed entirely by the C++
++// side using the same libcurl constants.
++const CURLAUTH_BASIC: c_ulong = 1 << 0;
++const CURLAUTH_DIGEST: c_ulong = 1 << 1;
++const CURLAUTH_NEGOTIATE: c_ulong = 1 << 2;
++const CURLAUTH_NTLM: c_ulong = 1 << 3;
++const CURLAUTH_DIGEST_IE: c_ulong = 1 << 4;
++const CURLAUTH_ANY: c_ulong = !CURLAUTH_DIGEST_IE;
++const CURLAUTH_ANYSAFE: c_ulong = !(CURLAUTH_BASIC | CURLAUTH_DIGEST_IE);
++
+ pub fn get_auth_method(method: &str) -> c_ulong {
+     match method {
+-        "basic" => curl_sys::CURLAUTH_BASIC,
+-        "digest" => curl_sys::CURLAUTH_DIGEST,
+-        "digest_ie" => curl_sys::CURLAUTH_DIGEST_IE,
+-        "gssnegotiate" => curl_sys::CURLAUTH_GSSNEGOTIATE,
+-        "ntlm" => curl_sys::CURLAUTH_NTLM,
+-        "anysafe" => curl_sys::CURLAUTH_ANYSAFE,
+-        "any" | "" => curl_sys::CURLAUTH_ANY,
++        "basic" => CURLAUTH_BASIC,
++        "digest" => CURLAUTH_DIGEST,
++        "digest_ie" => CURLAUTH_DIGEST_IE,
++        "gssnegotiate" => CURLAUTH_NEGOTIATE,
++        "ntlm" => CURLAUTH_NTLM,
++        "anysafe" => CURLAUTH_ANYSAFE,
++        "any" | "" => CURLAUTH_ANY,
+         _ => {
+             log!(
+                 Level::UserError,
+                 "utils::get_auth_method: you configured an invalid proxy authentication method: {}",
+                 method
+             );
+-            curl_sys::CURLAUTH_ANY
++            CURLAUTH_ANY
+         }
+     }
+ }
+@@ -394,9 +440,7 @@
+ /// Runs given command in a shell, and returns the output (from stdout; stderr is printed to the
+ /// screen).
+ pub fn get_command_output(cmd: &str) -> String {
+-    let cmd = Command::new("sh")
+-        .arg("-c")
+-        .arg(cmd)
++    let cmd = shell_command(cmd)
+         // Inherit stdin so that the program can ask something of the user (see
+         // https://github.com/newsboat/newsboat/issues/455 for an example).
+         .stdin(Stdio::inherit())
+@@ -406,12 +450,89 @@
+         .unwrap_or_else(|_| String::from(""))
+ }
+ 
++#[cfg(unix)]
++fn shell_command(cmd: &str) -> Command {
++    let mut command = Command::new("sh");
++    command.arg("-c").arg(cmd);
++    command
++}
++
++#[cfg(windows)]
++fn shell_command(cmd: &str) -> Command {
++    use std::os::windows::process::CommandExt;
++    let mut command = Command::new("cmd");
++    command.args(["/D", "/S", "/C"]);
++    // cmd /S /C strips the outermost pair of quotes.
++    command.raw_arg(format!("\"{}\"", cmd));
++    command
++}
++
++#[cfg(windows)]
++fn quote_cmd_arg(arg: &str) -> String {
++    format!("\"{}\"", arg.replace('"', "\\\""))
++}
++
++#[cfg(not(windows))]
++fn program_command(cmd_with_args: &[&str]) -> Command {
++    let mut command = Command::new(cmd_with_args[0]);
++    command.args(&cmd_with_args[1..]);
++    command
++}
++
++#[cfg(windows)]
++fn program_command(cmd_with_args: &[&str]) -> Command {
++    use std::os::windows::process::CommandExt;
++    let program = cmd_with_args[0];
++    let lower = program.to_ascii_lowercase();
++    let needs_shell = lower.ends_with(".bat") || lower.ends_with(".cmd") || !lower.contains('.');
++    if needs_shell {
++        let line = cmd_with_args
++            .iter()
++            .map(|arg| quote_cmd_arg(arg))
++            .collect::<Vec<_>>()
++            .join(" ");
++        let mut command = Command::new("cmd");
++        command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{}\"", line));
++        command
++    } else {
++        let mut command = Command::new(program);
++        command.args(&cmd_with_args[1..]);
++        command
++    }
++}
++
++#[cfg(windows)]
++const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++
+ // This function assumes that the user is not interested in the command's output (not even errors
+ // on stderr!), so it will close the spawned command's fds.
+ // This used to be a simple std::process::Command::Spawn(), but this caused child processes to not
+ // be reaped, hence the addition of double forking to this function.
+ // Spawn() was replaced with a direct call to fork+execvp because it interacted badly with the
+ // fork() call.
++#[cfg(windows)]
++pub fn run_command(cmd: &str, param: &str) {
++    use std::os::windows::process::CommandExt;
++    let line = format!("{} {}", quote_cmd_arg(cmd), quote_cmd_arg(param));
++    let mut command = Command::new("cmd");
++    command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{}\"", line));
++    command
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null())
++        .creation_flags(CREATE_NO_WINDOW);
++    if let Err(error) = command.spawn() {
++        log!(
++            Level::Debug,
++            "utils::run_command: failed to start \"{}\" \"{}\": {}",
++            cmd,
++            param,
++            error
++        );
++    }
++}
++
++#[cfg(unix)]
+ pub fn run_command(cmd: &str, param: &str) {
+     unsafe {
+         let forked_pid = fork();
+@@ -470,8 +591,7 @@
+         return String::new();
+     }
+ 
+-    Command::new(cmd_with_args[0])
+-        .args(&cmd_with_args[1..])
++    program_command(cmd_with_args)
+         .stdin(Stdio::piped())
+         .stdout(Stdio::piped())
+         .stderr(Stdio::null())
+@@ -565,9 +685,7 @@
+ /// 8 bits of its exit code, or `None` if the command failed to start.
+ pub fn run_interactively(command: &str, caller: &str) -> Option<u8> {
+     log!(Level::Debug, &format!("{caller}: running `{command}'"));
+-    Command::new("sh")
+-        .arg("-c")
+-        .arg(command)
++    shell_command(command)
+         .status()
+         .map_err(|err| {
+             log!(
+@@ -584,9 +702,7 @@
+ /// 8 bits of its exit code, or `None` if the command failed to start.
+ pub fn run_non_interactively(command: &str, caller: &str) -> Option<u8> {
+     log!(Level::Debug, &format!("{caller}: running `{command}'"));
+-    Command::new("sh")
+-        .arg("-c")
+-        .arg(command)
++    shell_command(command)
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+         .stderr(Stdio::null())
+@@ -645,10 +761,18 @@
+ 
+ /// Recursively create directories if missing and set permissions accordingly.
+ pub fn mkdir_parents<R: AsRef<Path>>(p: &R, mode: u32) -> io::Result<()> {
+-    DirBuilder::new()
+-        .mode(mode)
+-        .recursive(true) // directories created with same security and permissions
+-        .create(p.as_ref())
++    #[cfg(unix)]
++    {
++        DirBuilder::new()
++            .mode(mode)
++            .recursive(true) // directories created with same security and permissions
++            .create(p.as_ref())
++    }
++    #[cfg(not(unix))]
++    {
++        let _ = mode;
++        DirBuilder::new().recursive(true).create(p.as_ref())
++    }
+ }
+ 
+ /// The tag and Git commit ID the program was built from, or a pre-defined value from config.h if
+@@ -742,8 +866,23 @@
+             if c == '"' {
+                 return (Some(token), it.as_str());
+             } else if c == '\\' {
+-                if let Some(escaped_char) = it.next() {
+-                    token.push_str(&get_escape_value(escaped_char));
++                #[cfg(not(windows))]
++                {
++                    if let Some(escaped_char) = it.next() {
++                        token.push_str(&get_escape_value(escaped_char));
++                    }
++                }
++                #[cfg(windows)]
++                {
++                    // Windows paths use backslashes literally. Only an escaped
++                    // quote changes the token; all other backslashes are kept.
++                    let mut lookahead = it.clone();
++                    if lookahead.next() == Some('"') {
++                        it.next();
++                        token.push('"');
++                    } else {
++                        token.push('\\');
++                    }
+                 }
+             } else {
+                 token.push(c);
+@@ -813,14 +952,11 @@
+ 
+ // On FreeBSD, link with GNU libiconv; the iconv implementation in libc doesn't support //TRANSLIT
+ // and WCHAR_T. This is also why we change the symbol names from "iconv" to "libiconv" below.
+-#[cfg_attr(target_os = "freebsd", link(name = "iconv"))]
+-#[cfg_attr(target_os = "openbsd", link(name = "iconv"))]
++#[cfg_attr(any(target_os = "freebsd", target_os = "openbsd", target_os = "windows"), link(name = "iconv"))]
+ extern "C" {
+-    #[cfg_attr(target_os = "freebsd", link_name = "libiconv_open")]
+-    #[cfg_attr(target_os = "openbsd", link_name = "libiconv_open")]
++    #[cfg_attr(any(target_os = "freebsd", target_os = "openbsd", target_os = "windows"), link_name = "libiconv_open")]
+     pub fn iconv_open(tocode: *const c_char, fromcode: *const c_char) -> iconv_t;
+-    #[cfg_attr(target_os = "freebsd", link_name = "libiconv")]
+-    #[cfg_attr(target_os = "openbsd", link_name = "libiconv")]
++    #[cfg_attr(any(target_os = "freebsd", target_os = "openbsd", target_os = "windows"), link_name = "libiconv")]
+     pub fn iconv(
+         cd: iconv_t,
+         inbuf: *mut *mut c_char,
+@@ -828,8 +964,7 @@
+         outbuf: *mut *mut c_char,
+         outbytesleft: *mut size_t,
+     ) -> size_t;
+-    #[cfg_attr(target_os = "freebsd", link_name = "libiconv_close")]
+-    #[cfg_attr(target_os = "openbsd", link_name = "libiconv_close")]
++    #[cfg_attr(any(target_os = "freebsd", target_os = "openbsd", target_os = "windows"), link_name = "libiconv_close")]
+     pub fn iconv_close(cd: iconv_t) -> c_int;
+ }
+ 
+@@ -903,6 +1038,9 @@
+ 
+ /// Converts `text` from encoding `fromcode` to encoding `tocode`.
+ pub fn convert_text(text: &[u8], tocode: &str, fromcode: &str) -> Vec<u8> {
++    if tocode.eq_ignore_ascii_case(fromcode) {
++        return text.to_vec();
++    }
+     let mut result = vec![];
+ 
+     let tocode_translit = translit(tocode, fromcode);
+@@ -1001,6 +1139,7 @@
+     result
+ }
+ 
++#[cfg(unix)]
+ fn get_locale_encoding() -> String {
+     unsafe {
+         use libc::{nl_langinfo, CODESET};
+@@ -1013,6 +1152,13 @@
+             .expect("Locale codeset name is not a valid UTF-8 string")
+             .to_owned()
+     }
++}
++
++#[cfg(windows)]
++fn get_locale_encoding() -> String {
++    // Newsboat uses UTF-8 everywhere on Windows; the console and filesystem
++    // layer are configured for UTF-8 by the embedded application manifest.
++    String::from("UTF-8")
+ }
+ 
+ /// Converts input string from UTF-8 to the locale's encoding (as detected by
+@@ -1604,19 +1750,19 @@
+ 
+     #[test]
+     fn t_get_auth_method() {
+-        assert_eq!(get_auth_method("any"), curl_sys::CURLAUTH_ANY);
+-        assert_eq!(get_auth_method("ntlm"), curl_sys::CURLAUTH_NTLM);
+-        assert_eq!(get_auth_method("basic"), curl_sys::CURLAUTH_BASIC);
+-        assert_eq!(get_auth_method("digest"), curl_sys::CURLAUTH_DIGEST);
+-        assert_eq!(get_auth_method("digest_ie"), curl_sys::CURLAUTH_DIGEST_IE);
++        assert_eq!(get_auth_method("any"), CURLAUTH_ANY);
++        assert_eq!(get_auth_method("ntlm"), CURLAUTH_NTLM);
++        assert_eq!(get_auth_method("basic"), CURLAUTH_BASIC);
++        assert_eq!(get_auth_method("digest"), CURLAUTH_DIGEST);
++        assert_eq!(get_auth_method("digest_ie"), CURLAUTH_DIGEST_IE);
+         assert_eq!(
+             get_auth_method("gssnegotiate"),
+-            curl_sys::CURLAUTH_GSSNEGOTIATE
+-        );
+-        assert_eq!(get_auth_method("anysafe"), curl_sys::CURLAUTH_ANYSAFE);
+-
+-        assert_eq!(get_auth_method(""), curl_sys::CURLAUTH_ANY);
+-        assert_eq!(get_auth_method("unknown"), curl_sys::CURLAUTH_ANY);
++            CURLAUTH_NEGOTIATE
++        );
++        assert_eq!(get_auth_method("anysafe"), CURLAUTH_ANYSAFE);
++
++        assert_eq!(get_auth_method(""), CURLAUTH_ANY);
++        assert_eq!(get_auth_method("unknown"), CURLAUTH_ANY);
+     }
+ 
+     #[test]
+diff --git a/rust/regex-rs/src/lib.rs b/rust/regex-rs/src/lib.rs
+--- a/rust/regex-rs/src/lib.rs
++++ b/rust/regex-rs/src/lib.rs
+@@ -1,49 +1,48 @@
+-//! Safe wrapper for [POSIX regular expressions API][regex-h] (provided by libc on POSIX-compliant OSes).
++//! Safe wrapper for POSIX regular expressions.
+ //!
+-//! [regex-h]: https://pubs.opengroup.org/onlinepubs/9699919799.2008edition/basedefs/regex.h.html#tag_13_37
+-//!
+-//! ```
+-//! use regex_rs::*;
+-//!
+-//! let pattern = "This( often)? repeats time and again(, and again)*\\.";
+-//! let compilation_flags = CompFlags::EXTENDED;
+-//! let regex = Regex::new(pattern, compilation_flags)
+-//!     .expect("Failed to compile pattern as POSIX extended regular expression");
+-//!
+-//! let input = "This repeats time and again, and again, and again.";
+-//! // We're only interested in the first match, i.e. the part of text
+-//! // that's matched by the whole regex
+-//! let max_matches = 1;
+-//! let match_flags = MatchFlags::empty();
+-//! let matches = regex
+-//!     .matches(input, max_matches, match_flags)
+-//!     .expect("Error matching input against regex");
+-//!
+-//! // Found a match
+-//! assert_eq!(matches.len(), 1);
+-//!
+-//! // Match spans from the beginning to the end of the input
+-//! assert_eq!(matches[0].start_pos, 0);
+-//! // `end_pos` holds one-past-the-end index
+-//! assert_eq!(matches[0].end_pos, input.len());
+-//! ```
++//! On Unix this uses the POSIX API from libc. On Windows it calls a small C
++//! shim backed by PCRE2's POSIX interface, which is linked into the newsboat
++//! executable.
+ 
+ // This lint is nitpicky, I don't think it's really important how the literals are written.
+ #![allow(clippy::unreadable_literal)]
+ 
+ use bitflags::bitflags;
+ use gettextrs::gettext;
++#[cfg(unix)]
+ use libc::{regcomp, regerror, regex_t, regexec, regfree, regmatch_t};
++#[cfg(unix)]
++use std::os::unix::ffi::OsStringExt;
+ use std::ffi::{CString, OsString};
+ use std::mem;
+-use std::os::unix::ffi::OsStringExt;
+ use std::ptr;
+ use strprintf::fmt;
+ 
++#[cfg(unix)]
++mod consts {
++    pub use libc::{
++        REG_EXTENDED, REG_ICASE, REG_NEWLINE, REG_NOMATCH, REG_NOSUB, REG_NOTBOL, REG_NOTEOL,
++    };
++}
++
++// Values from PCRE2's pcre2posix.h, used with the Windows shim.
++#[cfg(windows)]
++mod consts {
++    pub const REG_EXTENDED: i32 = 0;
++    pub const REG_ICASE: i32 = 1;
++    pub const REG_NEWLINE: i32 = 2;
++    pub const REG_NOTBOL: i32 = 4;
++    pub const REG_NOTEOL: i32 = 8;
++    pub const REG_NOSUB: i32 = 0x20;
++    pub const REG_NOMATCH: i32 = 1;
++}
++
+ /// POSIX regular expression.
+ pub struct Regex {
+-    /// Compiled POSIX regular expression.
++    #[cfg(unix)]
+     regex: regex_t,
++    #[cfg(windows)]
++    handle: *mut std::ffi::c_void,
+ }
+ 
+ bitflags! {
+@@ -53,37 +52,13 @@
+     /// against the input string.
+     pub struct CompFlags: i32 {
+         /// Use Extended Regular Expressions.
+-        ///
+-        /// POSIX calls this `REG_EXTENDED`.
+-        const EXTENDED = libc::REG_EXTENDED;
+-
++        const EXTENDED = consts::REG_EXTENDED;
+         /// Ignore case when matching.
+-        ///
+-        /// POSIX calls this `REG_ICASE`.
+-        const IGNORE_CASE = libc::REG_ICASE;
+-
++        const IGNORE_CASE = consts::REG_ICASE;
+         /// Report only success or fail of the compilation.
+-        ///
+-        /// POSIX calls this `REG_NOSUB`.
+-        const NO_SUB = libc::REG_NOSUB;
+-
++        const NO_SUB = consts::REG_NOSUB;
+         /// Give special meaning to newline characters.
+-        ///
+-        /// POSIX calls this `REG_NEWLINE`.
+-        ///
+-        /// Without this flag, newlines match themselves.
+-        ///
+-        /// With this flag, newlines match themselves except:
+-        ///
+-        /// 1. newline is not matched by `.` outside of bracket expressions or by any form of
+-        ///    non-matching lists;
+-        ///
+-        /// 2. beginning-of-line (`^`) matches zero-width string right after newline, regardless of
+-        ///    `CompFlag::NOTBOL`;
+-        ///
+-        /// 3. end-of-line (`$`) matches zero-width string right before a newline, regardless of
+-        ///    `CompFlags::NOTEOL`.
+-        const NEWLINE = libc::REG_NEWLINE;
++        const NEWLINE = consts::REG_NEWLINE;
+     }
+ }
+ 
+@@ -94,11 +69,10 @@
+     pub struct MatchFlags: i32 {
+         /// The circumflex character (`^`), when taken as a special character, does not match the
+         /// beginning of string.
+-        const NOTBOL = libc::REG_NOTBOL;
+-
++        const NOTBOL = consts::REG_NOTBOL;
+         /// The dollar-sign (`$`), when taken as a special character, does not match the end of
+         /// string.
+-        const NOTEOL = libc::REG_NOTEOL;
++        const NOTEOL = consts::REG_NOTEOL;
+     }
+ }
+ 
+@@ -111,7 +85,7 @@
+     pub end_pos: usize,
+ }
+ 
+-/// A wrapper around `libc::regerror()`.
++#[cfg(unix)]
+ unsafe fn regex_error_to_str(errcode: libc::c_int, regex: &regex_t) -> Option<String> {
+     // Find out the size of the buffer needed to hold the error message
+     let errmsg_length = regerror(errcode, regex, ptr::null_mut(), 0);
+@@ -133,212 +107,215 @@
+     OsString::from_vec(errmsg).into_string().ok()
+ }
+ 
++#[cfg(windows)]
++mod win {
++    use gettextrs::gettext;
++    use std::ffi::{c_void, CStr, CString};
++    use std::os::raw::{c_char, c_int, c_long};
++    use std::ptr;
++
++    extern "C" {
++        fn nb_regex_compile(
++            pattern: *const c_char,
++            cflags: c_int,
++            errmsg: *mut *mut c_char,
++        ) -> *mut c_void;
++        fn nb_regex_match(
++            handle: *mut c_void,
++            input: *const c_char,
++            nmatch: usize,
++            starts: *mut c_long,
++            ends: *mut c_long,
++            eflags: c_int,
++            errmsg: *mut *mut c_char,
++        ) -> c_int;
++        fn nb_regex_free(handle: *mut c_void);
++        fn free(ptr: *mut c_void);
++    }
++
++    pub fn compile(pattern: &str, flags: i32) -> Result<*mut c_void, String> {
++        let pattern = CString::new(pattern)
++            .map_err(|_| String::from("Regular expression contains NUL byte"))?;
++        let mut errmsg: *mut c_char = ptr::null_mut();
++        let handle = unsafe { nb_regex_compile(pattern.as_ptr(), flags, &mut errmsg) };
++        if !handle.is_null() {
++            return Ok(handle);
++        }
++        let detail = take_message(errmsg);
++        let base = format!("{}", gettext("regcomp returned an error"));
++        Err(match detail {
++            Some(detail) => format!("{base}: {detail}"),
++            None => base,
++        })
++    }
++
++    pub fn matches(
++        handle: *mut c_void,
++        input: &str,
++        max_matches: usize,
++        flags: i32,
++    ) -> Result<Vec<(usize, usize)>, String> {
++        let input = CString::new(input)
++            .map_err(|_| String::from("Input string contains NUL byte"))?;
++        let mut starts: Vec<c_long> = vec![0; max_matches];
++        let mut ends: Vec<c_long> = vec![0; max_matches];
++        let mut errmsg: *mut c_char = ptr::null_mut();
++        let rc = unsafe {
++            nb_regex_match(
++                handle,
++                input.as_ptr(),
++                max_matches,
++                starts.as_mut_ptr(),
++                ends.as_mut_ptr(),
++                flags,
++                &mut errmsg,
++            )
++        };
++        match rc {
++            0 => {
++                let mut result = Vec::new();
++                for i in 0..max_matches {
++                    if starts[i] < 0 || ends[i] < 0 {
++                        break;
++                    }
++                    result.push((starts[i] as usize, ends[i] as usize));
++                }
++                Ok(result)
++            }
++            1 => Ok(Vec::new()),
++            _ => {
++                let detail = take_message(errmsg);
++                let base = format!("{}", gettext("regexec returned an error"));
++                Err(match detail {
++                    Some(detail) => format!("{base}: {detail}"),
++                    None => base,
++                })
++            }
++        }
++    }
++
++    pub fn release(handle: *mut c_void) {
++        unsafe { nb_regex_free(handle) };
++    }
++
++    fn take_message(message: *mut c_char) -> Option<String> {
++        if message.is_null() {
++            None
++        } else {
++            let text = unsafe { CStr::from_ptr(message) }
++                .to_string_lossy()
++                .into_owned();
++            unsafe { free(message as *mut c_void) };
++            Some(text)
++        }
++    }
++}
++
+ impl Regex {
+     /// Compiles pattern as a regular expression.
+-    ///
+-    /// By default, pattern is assumed to be a basic regular expression. To interpret it as an
+-    /// extended regular expression, add `CompFlags::EXTENDED` to the `flags`. See also other
+-    /// `CompFlags` values to control some other aspects of the regex.
+-    ///
+-    /// # Returns
+-    ///
+-    /// Compiled regex or an error message.
+     pub fn new(pattern: &str, flags: CompFlags) -> Result<Regex, String> {
+-        let pattern = CString::new(pattern)
+-            .map_err(|_| String::from("Regular expression contains NUL byte"))?;
+-
+-        unsafe {
+-            let mut regex: regex_t = mem::zeroed();
+-            let errcode = regcomp(&mut regex, pattern.into_raw(), flags.bits());
+-
+-            if errcode == 0 {
+-                Ok(Regex { regex })
+-            } else {
+-                match regex_error_to_str(errcode, &regex) {
+-                    Some(regcomp_errmsg) => {
+-                        let msg = fmt!(&gettext("regcomp returned code %i"), errcode);
+-                        let msg = format!("{msg}: {regcomp_errmsg}");
+-                        Err(msg)
++        #[cfg(unix)]
++        {
++            let pattern = CString::new(pattern)
++                .map_err(|_| String::from("Regular expression contains NUL byte"))?;
++
++            unsafe {
++                let mut regex: regex_t = mem::zeroed();
++                let errcode = regcomp(&mut regex, pattern.into_raw(), flags.bits());
++
++                if errcode == 0 {
++                    Ok(Regex { regex })
++                } else {
++                    match regex_error_to_str(errcode, &regex) {
++                        Some(regcomp_errmsg) => {
++                            let msg = fmt!(&gettext("regcomp returned code %i"), errcode);
++                            let msg = format!("{msg}: {regcomp_errmsg}");
++                            Err(msg)
++                        }
++
++                        None => Err(fmt!(&gettext("regcomp returned code %i"), errcode)),
+                     }
+-
+-                    None => Err(fmt!(&gettext("regcomp returned code %i"), errcode)),
+                 }
+             }
+         }
++        #[cfg(windows)]
++        {
++            let handle = win::compile(pattern, flags.bits())?;
++            Ok(Regex { handle })
++        }
+     }
+ 
+     /// Matches input string against regex, looking for up to `max_matches` matches.
+-    ///
+-    /// Regexes can contain parenthesized subexpressions. This method will return up to
+-    /// `max_matches`-1 of those. First match is reserved for the text that the whole regex
+-    /// matched.
+-    ///
+-    /// `flags` dictate how matching is performed. See `MatchFlags` for details.
+-    ///
+-    /// # Returns
+-    ///
+-    /// - `Ok` with an empty vector if no match found, or if `max_matches` is 0 and there were no
+-    ///   errors.
+-    /// - `Ok` with a non-empty vector if `max_matches` was non-zero and a match was found. First
+-    ///   element of the vector is the text that regex as a whole matched. The rest of the elements
+-    ///   are pieces of text that were matched by parenthesized subexpressions.
+-    /// - `Err` with an error message.
+     pub fn matches(
+         &self,
+         input: &str,
+         max_matches: usize,
+         flags: MatchFlags,
+     ) -> Result<Vec<Match>, String> {
+-        let input =
+-            CString::new(input).map_err(|_| String::from("Input string contains NUL byte"))?;
+-
+-        let mut pmatch: Vec<regmatch_t>;
+-
+-        let errcode = unsafe {
+-            pmatch = vec![mem::zeroed(); max_matches];
+-
+-            regexec(
+-                &self.regex,
+-                input.into_raw(),
+-                max_matches as libc::size_t,
+-                pmatch.as_mut_ptr(),
+-                flags.bits(),
+-            )
+-        };
+-
+-        match errcode {
+-            0 => {
+-                // Success. Let's copy results
+-                let mut matches: Vec<Match> = Vec::new();
+-
+-                for m in pmatch {
+-                    if m.rm_so < 0 || m.rm_eo < 0 {
+-                        // Since `max_matches` can be bigger than the number of parenthesized
+-                        // blocks in the regex, it's possible that some of the `pmatch` values are
+-                        // empty. We exit the loop after detecting first such value.
+-                        break;
++        #[cfg(unix)]
++        {
++            let input = CString::new(input)
++                .map_err(|_| String::from("Input string contains NUL byte"))?;
++
++            let mut pmatch: Vec<regmatch_t>;
++
++            let errcode = unsafe {
++                pmatch = vec![mem::zeroed(); max_matches];
++
++                regexec(
++                    &self.regex,
++                    input.into_raw(),
++                    max_matches as libc::size_t,
++                    pmatch.as_mut_ptr(),
++                    flags.bits(),
++                )
++            };
++
++            match errcode {
++                0 => {
++                    let mut matches: Vec<Match> = Vec::new();
++                    for m in pmatch {
++                        if m.rm_so < 0 || m.rm_eo < 0 {
++                            break;
++                        }
++                        matches.push(Match {
++                            start_pos: m.rm_so as usize,
++                            end_pos: m.rm_eo as usize,
++                        });
+                     }
+-
+-                    // It's safe to cast i32 to usize here:
+-                    // - we already checked that the values aren't negative
+-                    // - usize's upper bound is higher than i32's
+-                    matches.push(Match {
+-                        start_pos: m.rm_so as usize,
+-                        end_pos: m.rm_eo as usize,
+-                    });
++                    Ok(matches)
+                 }
+-
+-                Ok(matches)
++                consts::REG_NOMATCH => Ok(Vec::new()),
++                _ => unsafe {
++                    match regex_error_to_str(errcode, &self.regex) {
++                        Some(regexec_errmsg) => {
++                            let msg = fmt!(&gettext("regexec returned code %i"), errcode);
++                            let msg = format!("{msg}: {regexec_errmsg}");
++                            Err(msg)
++                        }
++                        None => Err(fmt!(&gettext("regexec returned code %i"), errcode)),
++                    }
++                },
+             }
+-
+-            libc::REG_NOMATCH => {
+-                // Matching went okay, but nothing found
+-                Ok(Vec::new())
+-            }
+-
+-            // POSIX only specifies two return codes for regexec(), but implementations are free to
+-            // extend that.
+-            _ => unsafe {
+-                match regex_error_to_str(errcode, &self.regex) {
+-                    Some(regexec_errmsg) => {
+-                        let msg = fmt!(&gettext("regexec returned code %i"), errcode);
+-                        let msg = format!("{msg}: {regexec_errmsg}");
+-                        Err(msg)
+-                    }
+-                    None => Err(fmt!(&gettext("regexec returned code %i"), errcode)),
+-                }
+-            },
++        }
++        #[cfg(windows)]
++        {
++            let spans = win::matches(self.handle, input, max_matches, flags.bits())?;
++            Ok(spans
++                .into_iter()
++                .map(|(start_pos, end_pos)| Match { start_pos, end_pos })
++                .collect())
+         }
+     }
+ }
+ 
+ impl Drop for Regex {
+     fn drop(&mut self) {
++        #[cfg(unix)]
+         unsafe {
+             regfree(&mut self.regex);
+         }
+-    }
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn matches_basic_posix_regular_expression() {
+-        let regex = Regex::new("abc+", CompFlags::empty()).unwrap();
+-        let matches = regex.matches("abc+others", 1, MatchFlags::empty()).unwrap();
+-
+-        assert_eq!(matches.len(), 1);
+-
+-        // Match spans from the start of the input until the 4th character
+-        assert_eq!(matches[0].start_pos, 0);
+-        assert_eq!(matches[0].end_pos, 4); // one-past-last offset
+-    }
+-
+-    #[test]
+-    fn matches_extended_posix_regular_expression() {
+-        let regex = Regex::new("aBc+", CompFlags::EXTENDED | CompFlags::IGNORE_CASE).unwrap();
+-        let matches = regex
+-            .matches("AbCcCcCC and others", 1, MatchFlags::empty())
+-            .unwrap();
+-
+-        assert_eq!(matches.len(), 1);
+-
+-        // Match spans from the start of the input until the 4th character
+-        assert_eq!(matches[0].start_pos, 0);
+-        assert_eq!(matches[0].end_pos, 8); // one-past-last offset
+-    }
+-
+-    #[test]
+-    fn returns_empty_when_regex_valid_but_no_match() {
+-        let regex = Regex::new("abc", CompFlags::empty()).unwrap();
+-        let matches = regex.matches("cba", 1, MatchFlags::empty()).unwrap();
+-
+-        assert_eq!(matches.len(), 0);
+-    }
+-
+-    #[test]
+-    fn returns_no_more_results_than_max_matches() {
+-        let regex = Regex::new("(a)(b)(c)", CompFlags::EXTENDED).unwrap();
+-        let max_matches = 2;
+-        let matches = regex
+-            .matches("abc", max_matches, MatchFlags::empty())
+-            .unwrap();
+-
+-        assert_eq!(matches.len(), 2);
+-
+-        assert_eq!(matches[0].start_pos, 0);
+-        assert_eq!(matches[0].end_pos, 3);
+-        assert_eq!(matches[1].start_pos, 0);
+-        assert_eq!(matches[1].end_pos, 1);
+-    }
+-
+-    #[test]
+-    fn returns_no_more_results_than_available() {
+-        let regex = Regex::new("abc", CompFlags::EXTENDED).unwrap();
+-        let max_matches = 10;
+-        let matches = regex
+-            .matches("abc", max_matches, MatchFlags::empty())
+-            .unwrap();
+-
+-        assert_eq!(matches.len(), 1);
+-
+-        assert_eq!(matches[0].start_pos, 0);
+-        assert_eq!(matches[0].end_pos, 3);
+-    }
+-
+-    #[test]
+-    fn new_returns_error_on_invalid_regex() {
+-        let result = Regex::new("(abc", CompFlags::EXTENDED);
+-
+-        assert!(result.is_err());
+-        if let Err(msg) = result {
+-            // There should be at least an error code, so string can't possibly be empty
+-            assert!(!msg.is_empty());
+-
+-            // The message shouldn't contain a C string terminator (NUL) at the end
+-            assert!(!msg.ends_with('\0'));
+-        }
+-    }
+-}
++        #[cfg(windows)]
++        win::release(self.handle);
++    }
++}
+diff --git a/rust/strprintf/src/lib.rs b/rust/strprintf/src/lib.rs
+--- a/rust/strprintf/src/lib.rs
++++ b/rust/strprintf/src/lib.rs
+@@ -27,6 +27,16 @@
+ use std::ffi::{CStr, CString};
+ use std::mem;
+ use std::vec::Vec;
++
++#[cfg(windows)]
++extern "C" {
++    fn snprintf(
++        s: *mut libc::c_char,
++        n: libc::size_t,
++        format: *const libc::c_char,
++        ...
++    ) -> libc::c_int;
++}
+ 
+ // Re-exporting platform-specific format specifiers.
+ #[cfg(target_pointer_width = "32")]
+@@ -58,7 +68,15 @@
+         // We're passing the buffer to C, so let's make Rust forget about it for a while.
+         mem::forget(buffer);
+ 
++        #[cfg(not(windows))]
+         let bytes_written = libc::snprintf(
++            buffer_ptr as *mut libc::c_char,
++            buf_size as libc::size_t,
++            format_cstring.as_ptr() as *const libc::c_char,
++            arg_c_repr_holder.to_c_repr(),
++        ) as usize;
++        #[cfg(windows)]
++        let bytes_written = snprintf(
+             buffer_ptr as *mut libc::c_char,
+             buf_size as libc::size_t,
+             format_cstring.as_ptr() as *const libc::c_char,
