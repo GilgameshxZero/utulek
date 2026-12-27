@@ -1,0 +1,369 @@
+#!/system/bin/sh
+# Card profiles and active NFC Type-A identity management for Kompakt (NXP SN220U).
+# Runtime application binds the generated libnfc-nxp.conf (and, for SAK 0x28 profiles,
+# a patched libnfc-nci.so that requests LA_SEL_INFO=0x28) in init's mount namespace,
+# then restarts com.android.nfc. Nothing is persisted across reboot: the phone boots
+# with the stock NFC configuration.
+
+BB=/data/adb/magisk/busybox
+BASE=/data/adb/nfc_cards
+PROFILES=$BASE/profiles
+VENDOR=/vendor/etc/libnfc-nxp.conf
+ORIG=$BASE/original_libnfc-nxp.conf
+ACTIVE_BIN=$BASE/active_libnfc-nxp.conf
+ACTIVE_NAME=$BASE/active_name
+AWK=$BASE/update_core.conf.awk
+STOCKLIB=$BASE/original_libnfc-nci.so
+PATCHED28=$BASE/libnfc-nci.28.so
+SYSLIB=/system/lib64/libnfc-nci.so
+BINDBIN=$BASE/nfcbind
+MODDIR=/data/adb/modules/kompakt_nfc_cards
+
+die() { echo "cardctl: $*" >&2; exit 1; }
+
+ensure_root() {
+  [ "$(id -u)" = "0" ] || die "must run as root"
+}
+
+restart_nfc() {
+  pid=$($BB pidof com.android.nfc 2>/dev/null)
+  [ -n "$pid" ] && kill -9 $pid 2>/dev/null
+  i=0
+  newpid=""
+  while [ $i -lt 45 ]; do
+    $BB sleep 1
+    newpid=$($BB pidof com.android.nfc 2>/dev/null)
+    [ -n "$newpid" ] || continue
+    [ "$newpid" = "$pid" ] && continue
+    st=$(/system/bin/dumpsys nfc 2>/dev/null | $BB grep -m1 'mState=')
+    case "$st" in
+      *mState=on*) return 0;;
+    esac
+    i=$((i+1))
+  done
+  /system/bin/svc nfc enable >/dev/null 2>&1
+  $BB sleep 4
+  st=$(/system/bin/dumpsys nfc 2>/dev/null | $BB grep -m1 'mState=')
+  case "$st" in
+    *mState=on*) return 0;;
+    *) die "NFC did not return to on state: $st";;
+  esac
+}
+
+init_base() {
+  ensure_root
+  $BB mkdir -p "$PROFILES" || die "cannot create $PROFILES"
+  chmod 700 "$BASE" "$PROFILES" 2>/dev/null
+  if [ ! -f "$ORIG" ]; then
+    $BB cat "$VENDOR" > "$ORIG" || die "cannot capture original $VENDOR"
+    chmod 600 "$ORIG"
+  fi
+  [ -s "$ORIG" ] || die "original config backup is empty"
+  # Profile state is intentionally runtime-only; remove the legacy boot overlay.
+  $BB rm -rf "$MODDIR" 2>/dev/null
+  if [ ! -f "$ACTIVE_NAME" ]; then
+    printf 'default\n' > "$ACTIVE_NAME"
+  fi
+}
+
+b64_files_check() {
+  [ -f "$AWK" ] || die "missing $AWK"
+}
+
+validate_name() {
+  case "$1" in
+    ''|*[!A-Za-z0-9._-]*) die "profile name must match [A-Za-z0-9._-]+";;
+  esac
+}
+
+normalize_hex() {
+  printf '%s' "$1" | $BB tr -d ': -' | $BB tr 'a-f' 'A-F'
+}
+
+validate_hex_len() {
+  value="$1"; length="$2"; what="$3"
+  case "$value" in
+    *[!0-9A-F]*|'') die "invalid $what hex: expected $length hex digits";;
+  esac
+  [ "${#value}" -eq "$length" ] || die "invalid $what hex: expected $length hex digits"
+}
+
+validate_profile_fields() {
+  uid="$1"; atqa="$2"; sak="$3"
+  case "${#uid}" in
+    8|14|20) ;;
+    *) die "UID must be 4, 7, or 10 bytes (8, 14, or 20 hex digits)";;
+  esac
+  case "$uid" in *[!0-9A-F]*) die "UID must be uppercase hex";; esac
+  validate_hex_len "$atqa" 4 "ATQA"
+  validate_hex_len "$sak" 2 "SAK"
+}
+
+load_profile() {
+  file="$1"
+  P_NAME=""; P_UID=""; P_ATQA=""; P_SAK=""
+  while IFS='=' read -r k v; do
+    case "$k" in
+      NAME) P_NAME="$v";;
+      UID) P_UID="$v";;
+      ATQA) P_ATQA="$v";;
+      SAK) P_SAK="$v";;
+    esac
+  done < "$file"
+  [ -n "$P_NAME" ] || die "profile missing NAME: $file"
+  P_UID=$(normalize_hex "$P_UID")
+  P_ATQA=$(normalize_hex "$P_ATQA")
+  P_SAK=$(normalize_hex "$P_SAK")
+  validate_profile_fields "$P_UID" "$P_ATQA" "$P_SAK"
+}
+
+emit_config() { # $1=output file; uses P_UID/P_ATQA/P_SAK
+  out="$1"
+  b64_files_check
+  extra58=""
+  [ "$P_SAK" = "28" ] && extra58="1"
+  $BB awk -v UIDHEX="$P_UID" -v ATQA="$P_ATQA" -v SAK="$P_SAK" -v EXTRA58="$extra58" \
+    -f "$AWK" "$ORIG" > "$out.tmp" || die "config generation failed"
+  [ -s "$out.tmp" ] || die "generated config is empty"
+  case "$P_SAK" in
+    28)
+      # Proven WeWork-compatible profile: advertise ISO-DEP + MIFARE Classic,
+      # send default AID/ISO-DEP/MIFARE listen routing to the host.
+      $BB sed -i 's/^NXP_ISO_DEP_MERGE_SAK=.*/NXP_ISO_DEP_MERGE_SAK=0x01/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_AID_ROUTE=.*/DEFAULT_AID_ROUTE=0x00/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_ISODEP_ROUTE=.*/DEFAULT_ISODEP_ROUTE=0x00/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_MIFARE_CLT_ROUTE=.*/DEFAULT_MIFARE_CLT_ROUTE=0x00/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_FELICA_CLT_ROUTE=.*/DEFAULT_FELICA_CLT_ROUTE=0x00/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_OFFHOST_ROUTE=.*/DEFAULT_OFFHOST_ROUTE=0x00/' "$out.tmp"
+      ;;
+    20|60)
+      ;;
+    *)
+      # NXP's ISO-DEP SAK merge forces the ISO-DEP bit into SEL_RES; disable it
+      # for non-ISO-DEP cards (e.g. MIFARE Classic SAK 0x08).
+      $BB sed -i 's/^NXP_ISO_DEP_MERGE_SAK=.*/NXP_ISO_DEP_MERGE_SAK=0x00/' "$out.tmp"
+      $BB sed -i 's/^DEFAULT_MIFARE_CLT_ROUTE=.*/DEFAULT_MIFARE_CLT_ROUTE=0x00/' "$out.tmp"
+      ;;
+  esac
+  $BB mv "$out.tmp" "$out"
+}
+
+bind_shared() { # $1=source file, $2=target file
+  [ -x "$BINDBIN" ] || die "missing $BINDBIN"
+  # The mount must stay shared so it propagates into com.android.nfc's slave
+  # mount namespace. Old cardctl mounts are lazily detached first so we never
+  # stack a new bind over a shared bind (which propagated onto /data sources).
+  /system/bin/nsenter -t 1 -m -- "$BINDBIN" bind "$1" "$2" || return 1
+}
+
+unmount_ours() { # $1=target file
+  target="$1"
+  i=0
+  while [ $i -lt 8 ]; do
+    if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $target " | $BB grep -q "/adb/nfc_cards/"; then
+      /system/bin/umount -l "$target" >/dev/null 2>&1 || break
+      i=$((i+1))
+    else
+      break
+    fi
+  done
+}
+
+activate_config() { # $1=generated file, $2=profile name, $3=SAK or "stock"
+  src="$1"; name="$2"; sak="$3"
+  $BB cat "$src" > "$ACTIVE_BIN" || die "cannot write active config"
+  $BB chmod 644 "$ACTIVE_BIN"
+  chcon u:object_r:vendor_configs_file:s0 "$ACTIVE_BIN" 2>/dev/null
+  unmount_ours "$VENDOR"
+  unmount_ours "$SYSLIB"
+  bind_shared "$ACTIVE_BIN" "$VENDOR" || die "config bind mount failed"
+  if [ "$sak" = "28" ]; then
+    [ -s "$PATCHED28" ] || die "missing patched lib: $PATCHED28"
+    libsrc="$PATCHED28"
+  else
+    [ -s "$STOCKLIB" ] || die "missing stock lib backup: $STOCKLIB"
+    libsrc="$STOCKLIB"
+  fi
+  $BB chmod 644 "$libsrc"
+  chcon u:object_r:system_lib_file:s0 "$libsrc" 2>/dev/null
+  bind_shared "$libsrc" "$SYSLIB" || die "lib bind mount failed"
+  restart_nfc
+  printf '%s\n' "$name" > "$ACTIVE_NAME"
+}
+
+cmd_list() {
+  active=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ -n "$active" ] || active=default
+  printf '%-20s %s\n' "default" "$([ "$active" = default ] && echo '*' || true)"
+  for f in "$PROFILES"/*.conf; do
+    [ -f "$f" ] || continue
+    n=$($BB basename "$f" .conf)
+    mark=""
+    [ "$n" = "$active" ] && mark="*"
+    printf '%-20s %s\n' "$n" "$mark"
+  done
+}
+
+cmd_dump() {
+  ensure_root
+  active=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ -n "$active" ] || active=default
+  printf 'active\t%s\n' "$active"
+  for f in "$PROFILES"/*.conf; do
+    [ -f "$f" ] || continue
+    n=$($BB basename "$f" .conf)
+    load_profile "$f"
+    printf 'profile\t%s\t%s\t%s\t%s\t%s\n' "$n" "$P_NAME" "$P_UID" "$P_ATQA" "$P_SAK"
+  done
+}
+
+cmd_show() {
+  name="${1:-$($BB cat "$ACTIVE_NAME" 2>/dev/null)}"
+  [ -n "$name" ] || name=default
+  if [ "$name" = "default" ]; then
+    echo "profile: default (stock libnfc-nxp.conf; no UID/ATQA/SAK override)"
+    return 0
+  fi
+  f="$PROFILES/$name.conf"
+  [ -f "$f" ] || die "unknown profile: $name"
+  load_profile "$f"
+  printf 'profile: %s\nUID: %s\nATQA: %s\nSAK: %s\n' "$P_NAME" "$P_UID" "$P_ATQA" "$P_SAK"
+}
+
+cmd_add() {
+  [ $# -ge 2 ] || die "usage: cardctl add <name> <uid> [atqa] [sak]"
+  name="$1"; uid=$(normalize_hex "$2")
+  atqa=$(normalize_hex "${3:-0400}")
+  sak=$(normalize_hex "${4:-28}")
+  validate_name "$name"
+  [ "$name" != "default" ] || die "cannot overwrite default profile"
+  validate_profile_fields "$uid" "$atqa" "$sak"
+  f="$PROFILES/$name.conf"
+  [ ! -f "$f" ] || die "profile already exists: $name (remove it first)"
+  {
+    printf 'NAME=%s\nUID=%s\nATQA=%s\nSAK=%s\n' "$name" "$uid" "$atqa" "$sak"
+  } > "$f"
+  echo "added profile: $name (UID=$uid ATQA=$atqa SAK=$sak)"
+}
+
+cmd_remove() {
+  [ $# -eq 1 ] || die "usage: cardctl remove <name>"
+  name="$1"; validate_name "$name"
+  [ "$name" != "default" ] || die "cannot remove default"
+  f="$PROFILES/$name.conf"
+  [ -f "$f" ] || die "unknown profile: $name"
+  active=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ "$active" != "$name" ] || die "profile is currently active; switch to stock first"
+  $BB rm -f "$f"
+  echo "removed profile: $name"
+}
+
+cmd_use() {
+  [ $# -eq 1 ] || die "usage: cardctl use <name>"
+  name="$1"; validate_name "$name"
+  init_base
+  if [ "$name" = "default" ]; then
+    activate_config "$ORIG" "default" "stock"
+    echo "active profile: default"
+    return 0
+  fi
+  f="$PROFILES/$name.conf"
+  [ -f "$f" ] || die "unknown profile: $name"
+  load_profile "$f"
+  emit_config "$BASE/generated.conf"
+  activate_config "$BASE/generated.conf" "$name" "$P_SAK"
+  $BB rm -f "$BASE/generated.conf"
+  echo "active profile: $name (UID=$P_UID ATQA=$P_ATQA SAK=$P_SAK)"
+}
+
+cmd_boot() {
+  ensure_root
+  $BB mkdir -p "$BASE" 2>/dev/null
+  $BB rm -rf "$MODDIR" 2>/dev/null
+  active=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ -n "$active" ] || active=default
+  if [ "$active" = "default" ]; then
+    printf 'default\n' > "$ACTIVE_NAME"
+    $BB chmod 644 "$ACTIVE_NAME"
+    echo "boot profile: default"
+    return 0
+  fi
+  case "$active" in
+    *[!A-Za-z0-9._-]*)
+      printf 'default\n' > "$ACTIVE_NAME"
+      echo "boot profile: default (invalid profile name)"
+      return 0
+      ;;
+  esac
+  if [ ! -f "$PROFILES/$active.conf" ]; then
+    printf 'default\n' > "$ACTIVE_NAME"
+    echo "boot profile: default (missing profile: $active)"
+    return 0
+  fi
+  load_profile "$PROFILES/$active.conf"
+  already=0
+  if [ -s "$ACTIVE_BIN" ] && /system/bin/nsenter -t 1 -m -- /system/bin/cat "$VENDOR" 2>/dev/null | $BB cmp -s - "$ACTIVE_BIN"; then
+    if [ "$P_SAK" = "28" ]; then
+      if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $SYSLIB " | $BB grep -q "/adb/nfc_cards/libnfc-nci.28.so"; then
+        already=1
+      fi
+    else
+      if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $SYSLIB " | $BB grep -q "/adb/nfc_cards/original_libnfc-nci.so"; then
+        already=1
+      fi
+    fi
+  fi
+  if [ "$already" = "1" ]; then
+    echo "boot profile: $active (already active)"
+    return 0
+  fi
+  cmd_use "$active"
+}
+
+cmd_status() {
+  name=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ -n "$name" ] || name=default
+  echo "active profile: $name"
+  echo -n "NFC state: "
+  /system/bin/dumpsys nfc 2>/dev/null | $BB grep -m1 'mState='
+  echo -n "Vendor config bind visible in init ns: "
+  if /system/bin/nsenter -t 1 -m -- /system/bin/cat "$VENDOR" 2>/dev/null | $BB cmp -s - "$ACTIVE_BIN"; then
+    echo yes
+  else
+    echo no
+  fi
+  $BB grep -A20 'NXP_CORE_CONF={' "$ACTIVE_BIN" 2>/dev/null | $BB grep -E '^ *3[0-3],|^ *58,' || true
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: cardctl <command>
+  init                      initialize storage/backup
+  list                      list profiles (* = active)
+  dump                      machine-readable active/profile list
+  show [name]               show profile fields
+  add <name> <uid> [atqa] [sak]  add a card profile (hex; defaults ATQA=0400 SAK=28)
+  remove <name>             delete a profile
+  use <name>                activate a profile and restart NFC
+  default                   restore stock configuration and restart NFC
+  boot                      reset active profile to stock after boot
+  status                    show active profile, NFC state, and applied values
+USAGE
+}
+
+ensure_root
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  init) init_base; echo "initialized $BASE";;
+  list) cmd_list;;
+  dump) cmd_dump;;
+  show) cmd_show "$@";;
+  add) init_base; cmd_add "$@";;
+  remove) init_base; cmd_remove "$@";;
+  use) cmd_use "$@";;
+  default) cmd_use default;;
+  boot) cmd_boot;;
+  status) cmd_status;;
+  *) usage; exit 1;;
+esac

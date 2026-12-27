@@ -53,6 +53,20 @@ chmod 0666 /data/misc/kclock_notif_dirty 2>/dev/null
     "$MODDIR/kclockd" >>"$KLOG" 2>&1 &
 ) &
 
+# Side switch silent/DND override: keep camera hardware enabled and track
+# the physical switch position for the system_server hook.
+(
+    [ -f /data/misc/sidesw_mode ] || echo 0 > /data/misc/sidesw_mode
+    chmod 0666 /data/misc/sidesw_mode 2>/dev/null
+    if ! grep -q ' sidesw ' /proc/modules 2>/dev/null; then
+        insmod "$MODDIR/sidesw.ko" >>"$KLOG" 2>&1
+    fi
+    "$MODDIR/sidesw_handler.sh"
+    pkill -f 'sidesw_handler[.]sh' 2>/dev/null
+    exec /system/bin/inotifyd "$MODDIR/sidesw_handler.sh" \
+        "/data/misc/sidesw_mode:wc" >>"$MODDIR/sidesw_helper.log" 2>&1
+) &
+
 # Re-enable Android light/deep idle after boot.
 (
     wait_boot_completed

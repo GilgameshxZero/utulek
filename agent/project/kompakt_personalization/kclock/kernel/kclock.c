@@ -22,15 +22,21 @@
 #include <linux/poll.h>
 #include <linux/wait.h>
 #include <linux/sched.h>
+#include <linux/workqueue.h>
+#include <linux/jiffies.h>
 
 #include "../kclock_ioctl.h"
 
 #define IMG_SIZE KCLOCK_IMG_SIZE
 
 typedef int (*meink_open_t)(void *drv, int arg);
+typedef int (*meink_set_waveform_t)(void *drv, int type);
 typedef int (*meink_clear_t)(void *drv, int arg, int flags);
 typedef int (*meink_write_image_t)(void *drv, const void *image);
 typedef int (*meink_close_t)(void *drv);
+typedef unsigned long *(*acquire_screen_buffer_t)(void);
+typedef void (*release_screen_buffer_t)(void);
+typedef void (*lcm_trigger_t)(int blocking);
 
 static unsigned char *kclock_image;
 static bool kclock_valid;
@@ -42,9 +48,55 @@ static DECLARE_WAIT_QUEUE_HEAD(kclock_wait);
 
 static void **g_einkDrv_addr;
 static meink_open_t p_MeinkOpen;
+static meink_set_waveform_t p_MeinkSetWaveformType;
 static meink_clear_t p_MeinkClearScreen;
 static meink_write_image_t p_MeinkWriteImage;
 static meink_close_t p_MeinkClose;
+static acquire_screen_buffer_t p_acquire_screen_buffer;
+static release_screen_buffer_t p_release_screen_buffer;
+static lcm_trigger_t p_lcm_hook_primary_display_trigger;
+static struct delayed_work kclock_wake_work;
+
+/* After a screen-off frame was written directly to the panel, the mtkfb
+ * capture thread still has the pre-sleep Android frame in src_pbuf_0.  If the
+ * wake-up frame does not differ from that cached copy, no eink_update_func()
+ * call happens and the panel stays on the kclock image.  Flip one byte of the
+ * cached frame and trigger a capture so the real Android framebuffer is
+ * written over the kclock image after every unblank. */
+static void kclock_wake_redraw(struct work_struct *work)
+{
+	unsigned long *buf;
+	void *ptr;
+
+	(void)work;
+
+	if (READ_ONCE(kclock_display_off))
+		return;
+	if (!p_acquire_screen_buffer || !p_release_screen_buffer)
+		return;
+
+	buf = p_acquire_screen_buffer();
+	if (buf) {
+		ptr = (void *)buf;
+		((unsigned char *)ptr)[0] ^= 0xff;
+	}
+	p_release_screen_buffer();
+
+	if (buf && p_lcm_hook_primary_display_trigger) {
+		void *drv = g_einkDrv_addr ? READ_ONCE(*g_einkDrv_addr) : NULL;
+		int open_ret = -1;
+		int wave_ret = -1;
+
+		if (drv && p_MeinkOpen) {
+			open_ret = p_MeinkOpen(drv, 0);
+			if (p_MeinkSetWaveformType)
+				wave_ret = p_MeinkSetWaveformType(drv, 2);
+		}
+		p_lcm_hook_primary_display_trigger(0);
+		pr_info("kclock: wake redraw requested (open=%d wave=%d)\n",
+			open_ret, wave_ret);
+	}
+}
 
 /* Must be called with kclock_lock held. */
 static void *kclock_drv_locked(void)
@@ -114,8 +166,11 @@ static int kclock_fb_notify(struct notifier_block *nb, unsigned long action, voi
 			changed = true;
 		}
 		mutex_unlock(&kclock_lock);
-		if (changed)
+		if (changed) {
 			wake_up_interruptible_all(&kclock_wait);
+			schedule_delayed_work(&kclock_wake_work,
+					      msecs_to_jiffies(100));
+		}
 	}
 	return NOTIFY_OK;
 }
@@ -245,9 +300,18 @@ static int __init kclock_init(void)
 
 	g_einkDrv_addr = (void **)kclock_lookup_sym("g_einkDrv");
 	p_MeinkOpen = (meink_open_t)kclock_lookup_sym("MeinkOpen");
+	p_MeinkSetWaveformType = (meink_set_waveform_t)
+		kclock_lookup_sym("MeinkSetWaveformType");
 	p_MeinkClearScreen = (meink_clear_t)kclock_lookup_sym("MeinkClearScreen");
 	p_MeinkWriteImage = (meink_write_image_t)kclock_lookup_sym("MeinkWriteImage");
 	p_MeinkClose = (meink_close_t)kclock_lookup_sym("MeinkClose");
+	p_acquire_screen_buffer = (acquire_screen_buffer_t)
+		kclock_lookup_sym("acquire_screen_buffer");
+	p_release_screen_buffer = (release_screen_buffer_t)
+		kclock_lookup_sym("release_screen_buffer");
+	p_lcm_hook_primary_display_trigger = (lcm_trigger_t)
+		kclock_lookup_sym("lcm_hook_primary_display_trigger");
+	INIT_DELAYED_WORK(&kclock_wake_work, kclock_wake_redraw);
 
 	if (!g_einkDrv_addr || !p_MeinkOpen || !p_MeinkClearScreen ||
 	    !p_MeinkWriteImage || !p_MeinkClose) {
@@ -282,6 +346,7 @@ static int __init kclock_init(void)
 
 static void __exit kclock_exit(void)
 {
+	cancel_delayed_work_sync(&kclock_wake_work);
 	misc_deregister(&kclock_dev);
 	fb_unregister_client(&kclock_fb_nb);
 	vfree(kclock_image);

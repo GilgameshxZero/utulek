@@ -25,6 +25,7 @@ Act as a helpful, general-purpose conversational assistant, similar to ChatGPT i
 * Recursively deleting directories under `.obj/` is pre-authorized; do not ask for approval.
 * Shell commands on this machine and adb access to `10.8.40.48:5555` (test device) and `10.8.58.57:5555` (user device) are pre-authorized for this project. Run the needed build, install, test, and cleanup commands — including deleting build outputs, failed downloads, and other artifacts under the project or `.obj/` — without asking for approval.
 * For Android work, install and test builds on `10.8.40.48:5555`; copy finalized milestone builds to `10.8.58.57:5555` for the user.
+* For battery, efficiency, and Doze testing, test on the Kompakt (`10.8.58.57:5555`) primarily; use the emulator only as a secondary check.
 * After finishing a milestone: uninstall the app from the test emulator, delete any test maildirs or generated test files, then reinstall the milestone build with the same folder/role configuration as the Kompakt (paths adapted to the emulator).
 * Force-stop the app on a physical device before installing an update; streamed installs can fail while it is running.
 * Do not ask for approval to remove build intermediates, build outputs, caches, or generated artifacts under the project or `.obj/`; remove them directly.

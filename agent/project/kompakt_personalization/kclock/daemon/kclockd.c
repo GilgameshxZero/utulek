@@ -8,6 +8,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -84,6 +85,9 @@ static char cur_status[160];
 static char cur_events[3][256];
 static int cur_nevents;
 static char cur_notif[768];
+static time_t aux_status_time;
+static int cached_bluetooth;
+static int cached_signal;
 
 static void blit(const struct kc_glyph *g, int pen_x, int base_y) {
     for (int yy = 0; yy < g->h; yy++) {
@@ -158,6 +162,248 @@ static int read_int_file(const char *path) {
         return -1;
     buf[n] = 0;
     return atoi(buf);
+}
+
+static int read_text_file(const char *path, char *buf, size_t cap) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+                     buf[n - 1] == ' '))
+        buf[--n] = 0;
+    return 0;
+}
+
+static void refresh_aux_status(long now) {
+    char line[1024];
+
+    if (aux_status_time && now - aux_status_time < 120)
+        return;
+    aux_status_time = now;
+
+    FILE *p = popen("/system/bin/settings get global bluetooth_on 2>/dev/null", "r");
+    if (p) {
+        if (fgets(line, sizeof(line), p))
+            cached_bluetooth = atoi(line) == 1;
+        pclose(p);
+    }
+
+    int best = 0;
+    p = popen("/system/bin/dumpsys telephony.registry 2>/dev/null | "
+              "/system/bin/grep mSignalStrength", "r");
+    if (p) {
+        while (fgets(line, sizeof(line), p)) {
+            const char *q = line;
+            while ((q = strstr(q, "level=")) != NULL) {
+                int lvl = atoi(q + 6);
+                if (lvl < 0)
+                    lvl = 0;
+                if (lvl > 4)
+                    lvl = 4;
+                if (lvl > best)
+                    best = lvl;
+                q += 6;
+            }
+        }
+        pclose(p);
+        cached_signal = best;
+    }
+}
+
+static void set_pixel(int x, int y, int black) {
+    if (x < 0 || x >= W || y < 0 || y >= H)
+        return;
+    int dx = W - 1 - x;
+    int dy = H - 1 - y;
+    fb[dy * W + dx] = black ? (int32_t)0xff000000 : (int32_t)0xffffffff;
+}
+
+static void fill_rect(int x, int y, int w, int h, int black) {
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++)
+            set_pixel(x + xx, y + yy, black);
+}
+
+static void draw_line_thick(int x0, int y0, int x1, int y1, int thick) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+
+    for (;;) {
+        fill_rect(x0 - thick / 2, y0 - thick / 2, thick, thick, 1);
+        if (x0 == x1 && y0 == y1)
+            break;
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            x0 += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+static void draw_bitmap(const char *const *rows, int w, int h, int x, int y) {
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++)
+            if (rows[yy][xx] == '#')
+                set_pixel(x + xx, y + yy, 1);
+}
+
+static void draw_bt_icon(int x, int y) {
+    int cx = x + 8;
+    draw_line_thick(cx, y + 1, cx, y + 21, 2);
+    draw_line_thick(cx, y + 1, x + 16, y + 7, 2);
+    draw_line_thick(x + 16, y + 7, cx, y + 13, 2);
+    draw_line_thick(cx, y + 13, x + 16, y + 18, 2);
+    draw_line_thick(x + 16, y + 18, cx, y + 21, 2);
+}
+
+static void draw_headphone_icon(int x, int y) {
+    for (int yy = 0; yy <= 14; yy++) {
+        for (int xx = 0; xx < 24; xx++) {
+            float dx = (xx - 12.0f) / 10.5f;
+            float dy = (yy - 14.0f) / 12.5f;
+            float r = sqrtf(dx * dx + dy * dy);
+            if (r >= 0.80f && r <= 1.0f)
+                set_pixel(x + xx, y + yy, 1);
+        }
+    }
+    fill_rect(x + 1, y + 12, 5, 10, 1);
+    fill_rect(x + 18, y + 12, 5, 10, 1);
+}
+
+static void draw_wifi_icon(int x, int y) {
+    float cx = x + 12.0f;
+    float cy = y + 21.0f;
+
+    for (int yy = 0; yy < 22; yy++) {
+        for (int xx = 0; xx < 24; xx++) {
+            float dx = xx + 0.5f - cx;
+            float dy = cy - (yy + 0.5f);
+            if (dy < 0)
+                continue;
+            float r = sqrtf(dx * dx + dy * dy);
+            int band = (r >= 5.2f && r <= 6.8f) ||
+                       (r >= 10.2f && r <= 11.8f) ||
+                       (r >= 15.2f && r <= 16.8f);
+            if (band && fabsf(dx) <= dy * 1.3f)
+                set_pixel(x + xx, y + yy, 1);
+        }
+    }
+    for (int yy = 16; yy <= 20; yy++) {
+        for (int xx = 10; xx <= 13; xx++) {
+            float ddx = xx + 0.5f - cx;
+            float ddy = cy - (yy + 0.5f);
+            if (ddx * ddx + ddy * ddy <= 2.2f * 2.2f)
+                set_pixel(x + xx, y + yy, 1);
+        }
+    }
+}
+
+static void draw_signal_icon(int x, int y, int level) {
+    static const int heights[4] = {6, 11, 16, 21};
+    int bx = x;
+
+    if (level < 0)
+        level = 0;
+    if (level > 4)
+        level = 4;
+    for (int i = 0; i < 4; i++) {
+        int h = heights[i];
+        int yy = y + 22 - h;
+        fill_rect(bx, yy, 4, h, 1);
+        if (i >= level)
+            fill_rect(bx + 1, yy + 1, 2, h - 2, 0);
+        bx += 6;
+    }
+}
+
+static void draw_battery_icon(int x, int y, int pct, int charging) {
+    static const char *bolt[] = {
+        "...##..",
+        "..###..",
+        ".###...",
+        "######.",
+        "..###..",
+        ".###...",
+        "##....."
+    };
+
+    fill_rect(x, y + 5, 20, 12, 1);
+    fill_rect(x + 2, y + 7, 16, 8, 0);
+    fill_rect(x + 20, y + 9, 3, 5, 1);
+
+    if (charging) {
+        draw_bitmap(bolt, 7, 7, x + 6, y + 7);
+    } else {
+        if (pct < 0)
+            pct = 0;
+        if (pct > 100)
+            pct = 100;
+        int w = (16 * pct + 50) / 100;
+        if (w > 0)
+            fill_rect(x + 2, y + 7, w, 8, 1);
+    }
+}
+
+static void draw_top_status_row(int bluetooth, int headphone, int wifi,
+                                int signal_level, int charging, int pct) {
+    int kinds[5];
+    int widths[5];
+    int n = 0;
+    int x, y = 40;
+    const int gap = 16;
+
+    if (bluetooth) {
+        kinds[n] = 0;
+        widths[n++] = 22;
+    }
+    if (headphone) {
+        kinds[n] = 1;
+        widths[n++] = 24;
+    }
+    if (wifi) {
+        kinds[n] = 2;
+        widths[n++] = 24;
+    }
+    kinds[n] = 3;
+    widths[n++] = 22;
+    kinds[n] = 4;
+    widths[n++] = 24;
+
+    int total = gap * (n - 1);
+    for (int i = 0; i < n; i++)
+        total += widths[i];
+    x = (W - total) / 2;
+
+    for (int i = 0; i < n; i++) {
+        switch (kinds[i]) {
+        case 0:
+            draw_bt_icon(x, y);
+            break;
+        case 1:
+            draw_headphone_icon(x, y);
+            break;
+        case 2:
+            draw_wifi_icon(x, y);
+            break;
+        case 3:
+            draw_signal_icon(x, y, signal_level);
+            break;
+        case 4:
+            draw_battery_icon(x, y, pct, charging);
+            break;
+        }
+        x += widths[i] + gap;
+    }
 }
 
 static int read_default_location(double *lat, double *lon) {
@@ -1023,6 +1269,21 @@ static void render(long now) {
 
     find_next_events(now, cur_events, 3, &cur_nevents);
     snprintf(cur_status, sizeof(cur_status), "%s", status);
+
+    refresh_aux_status(now);
+    int headphone = 0, wifi = 0, charging = 0;
+    char st[32];
+    int acc = read_int_file("/sys/bus/platform/drivers/pmic-codec-accdet/state");
+    if (acc == 1 || acc == 2)
+        headphone = 1;
+    if (read_text_file("/sys/class/net/wlan0/operstate", st, sizeof(st)) == 0 &&
+        strcmp(st, "up") == 0)
+        wifi = 1;
+    if (read_text_file("/sys/class/power_supply/battery/status", st, sizeof(st)) == 0 &&
+        (strstr(st, "Charging") || strstr(st, "Full")))
+        charging = 1;
+    draw_top_status_row(cached_bluetooth, headphone, wifi, cached_signal,
+                        charging, last_battery);
 
     draw_line(date, 321, 0, 0);
     draw_line(status, 379, 0, 0);

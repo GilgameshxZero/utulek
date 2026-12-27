@@ -5,14 +5,13 @@
     android:viewportWidth="512"
     android:viewportHeight="512">
     <!--
-      snowfall/sms_messaging_android_icon.svg kept at its native 512 viewport.
-      The artwork is scaled to 90% so the rotated corners and 17-unit stroke stay
-      within the adaptive-icon mask (about 35 units of the 36-unit visible
-      radius), matching the maildirt envelope's footprint. The white background
-      comes from the adaptive background layer.
+      snowfall/sms_messaging_android_icon.svg kept at its native 512 viewport,
+      upright on the horizontal and vertical axes. The artwork is scaled to 90%
+      so its corners and 17-unit stroke stay within the adaptive-icon mask,
+      matching the maildirt envelope's footprint. The white background comes
+      from the adaptive background layer.
     -->
     <group
-        android:rotation="-9"
         android:pivotX="256"
         android:pivotY="256"
         android:scaleX="0.9"

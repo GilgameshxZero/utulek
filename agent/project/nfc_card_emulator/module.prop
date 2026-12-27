@@ -1,0 +1,6 @@
+id=kompakt_nfc_cards
+name=Kompakt NFC Card Emulator
+version=1.0
+versionCode=1
+author=Gilgamesh's AI agent
+description=Overlay for libnfc-nxp.conf used by /data/adb/nfc_cards/cardctl to emulate Type-A NFC cards.
