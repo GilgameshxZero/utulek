@@ -44,9 +44,12 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
     private static final String SIDESW_PREV_RINGER = "sidesw_prev_ringer";
     private static final String SIDESW_PREV_ZEN = "sidesw_prev_zen";
     private static final String SIDESW_LOCKED_SETTING = "sidesw_switch_locked";
+    private static final String SIDESW_MODE_GLOBAL = "sidesw_mode";
+    private static final String WALLET_CHIME_SETTING = "wallet_chime_muted";
     private static Context sSideContext;
     private static volatile int sSideMode;
     private static boolean sSideReceiverRegistered;
+    private static boolean sSideModeLoaded;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpParam) {
@@ -58,12 +61,15 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
             hookSideSwitch(lpParam);
         } else if ("com.android.systemui".equals(pkg)) {
             hookRingtoneWakeLock(lpParam);
+            hookControlPanelOfflinePopup(lpParam);
         } else if (SMSGATEWAY_PACKAGE.equals(pkg)) {
             hookSmsGatewayWakeLock(lpParam);
         } else if (SYNCTHING_PACKAGE.equals(pkg)) {
             hookSyncthingMulticastLock(lpParam);
-        } else if (GOOGLE_VOICE_PACKAGE.equals(pkg) || GOOGLE_WALLET_PACKAGE.equals(pkg)) {
+        } else if (GOOGLE_VOICE_PACKAGE.equals(pkg)) {
             hookPlayStoreVisibility(lpParam);
+        } else if (GOOGLE_WALLET_PACKAGE.equals(pkg)) {
+            hookWalletChime(lpParam);
         } else if ("com.mudita.launcher".equals(pkg)) {
             hookLauncherSystemFlags(lpParam);
         } else if ("org.fossify.camera".equals(pkg)) {
@@ -73,6 +79,21 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
 
     private static int readSideMode() {
         return sSideMode;
+    }
+
+    private static int readSideModeFile() {
+        try (FileInputStream in = new FileInputStream(SIDESW_MODE_FILE)) {
+            byte[] buf = new byte[8];
+            int n = in.read(buf);
+            if (n > 0) {
+                String text = new String(buf, 0, n).trim();
+                int mode = Integer.parseInt(text);
+                if (mode >= 0 && mode <= 2)
+                    return mode;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
     }
 
     private static void writeSideModeFile(int mode) {
@@ -148,23 +169,39 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
         applySideSwitchState(ctx, readPhysicalLocked(ctx.getContentResolver()));
     }
 
+    private static void broadcastSideSwitchState(Context ctx, boolean locked) {
+        try {
+            Intent intent = new Intent(locked
+                    ? "android.intent.action.ACTION_HWSWITCH_LOCKED"
+                    : "android.intent.action.ACTION_HWSWITCH_UNLOCKED");
+            ctx.sendBroadcast(intent);
+        } catch (IllegalStateException e) {
+            // Boot not completed yet; the BOOT_COMPLETED receiver resyncs later.
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "sidesw broadcast failed: " + t);
+        }
+    }
+
     private static void applySideSwitchState(Context ctx, boolean locked) {
         if (ctx == null)
             return;
         ContentResolver cr = ctx.getContentResolver();
         int mode = readSideMode();
         writeSideModeFile(mode);
+        Settings.Global.putInt(cr, SIDESW_MODE_GLOBAL, mode);
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
 
         if (mode == 0) {
             restoreSideRinger(cr, am);
             restoreSideZen(cr, ctx);
+            broadcastSideSwitchState(ctx, locked);
             return;
         }
         if (mode == 1) {
             restoreSideZen(cr, ctx);
             if (!locked) {
                 restoreSideRinger(cr, am);
+                broadcastSideSwitchState(ctx, false);
                 return;
             }
             if (am != null) {
@@ -179,11 +216,13 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
                             AudioManager.RINGER_MODE_NORMAL);
                 }
             }
+            broadcastSideSwitchState(ctx, false);
             return;
         }
         restoreSideRinger(cr, am);
         if (!locked) {
             restoreSideZen(cr, ctx);
+            broadcastSideSwitchState(ctx, false);
             return;
         }
         int curFilter = getSideInterruptionFilter(ctx);
@@ -192,27 +231,35 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
             Settings.Global.putInt(cr, SIDESW_PREV_ZEN, curFilter);
         if (curFilter != NotificationManager.INTERRUPTION_FILTER_NONE)
             setSideZenMode(ctx, NotificationManager.INTERRUPTION_FILTER_NONE);
+        broadcastSideSwitchState(ctx, false);
     }
 
     private static void initSideSwitch(Context ctx) {
         if (ctx == null)
             return;
         sSideContext = ctx;
+        if (!sSideModeLoaded) {
+            sSideMode = readSideModeFile();
+            sSideModeLoaded = true;
+        }
         if (!sSideReceiverRegistered) {
             try {
+                IntentFilter filter = new IntentFilter(SIDESW_ACTION);
+                filter.addAction(Intent.ACTION_BOOT_COMPLETED);
                 ctx.registerReceiver(new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context c, Intent intent) {
                         try {
-                            if (intent != null) {
+                            if (intent == null)
+                                return;
+                            if (SIDESW_ACTION.equals(intent.getAction()))
                                 sSideMode = intent.getIntExtra(SIDESW_EXTRA_MODE, 0);
-                                syncSideSwitch(sSideContext);
-                            }
+                            syncSideSwitch(sSideContext);
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "sidesw broadcast failed: " + t);
                         }
                     }
-                }, new IntentFilter(SIDESW_ACTION));
+                }, filter);
                 sSideReceiverRegistered = true;
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "sidesw receiver failed: " + t);
@@ -328,6 +375,32 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
         }
     }
 
+    private void hookControlPanelOfflinePopup(XC_LoadPackage.LoadPackageParam lpParam) {
+        try {
+            Class<?> receiver = XposedHelpers.findClass(
+                    "com.kompakt.controlpanel.ControlPanel$mHwksStateReceiver$1",
+                    lpParam.classLoader);
+            XposedBridge.hookAllMethods(receiver, "onReceive", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.args.length < 1 || !(param.args[0] instanceof Context))
+                            return;
+                        Context ctx = (Context) param.args[0];
+                        if (Settings.Global.getInt(ctx.getContentResolver(),
+                                SIDESW_MODE_GLOBAL, 0) != 0)
+                            param.setResult(null);
+                    } catch (Throwable t) {
+                        XposedBridge.log(TAG + "ControlPanel popup hook failed: " + t);
+                    }
+                }
+            });
+            XposedBridge.log(TAG + "hooked ControlPanel side-switch popup suppression");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "ControlPanel popup hook setup failed: " + t);
+        }
+    }
+
     private void hookHideFrontCameraFeature(XC_LoadPackage.LoadPackageParam lpParam) {
         try {
             Class<?> pms = XposedHelpers.findClass(
@@ -413,6 +486,32 @@ public class PersonalizationHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "hooked launcher Play Store visibility");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "launcher visibility hook failed: " + t);
+        }
+    }
+
+    private void hookWalletChime(XC_LoadPackage.LoadPackageParam lpParam) {
+        try {
+            Class<?> soundPool = XposedHelpers.findClass(
+                    "android.media.SoundPool", lpParam.classLoader);
+            XposedBridge.hookAllMethods(soundPool, "play", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    boolean mute = true;
+                    try {
+                        Context ctx = AndroidAppHelper.currentApplication();
+                        if (ctx != null) {
+                            mute = Settings.Global.getInt(ctx.getContentResolver(),
+                                    WALLET_CHIME_SETTING, 1) != 0;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (mute)
+                        param.setResult(0);
+                }
+            });
+            XposedBridge.log(TAG + "hooked Wallet SoundPool.play (tap-to-pay chime configurable)");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "wallet chime hook failed: " + t);
         }
     }
 

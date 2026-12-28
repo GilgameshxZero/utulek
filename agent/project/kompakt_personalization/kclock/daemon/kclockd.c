@@ -6,6 +6,7 @@
  * power-down and redraws it every 5 minutes while the display is off. The
  * buffer is written 180-degree rotated.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -87,6 +88,8 @@ static int cur_nevents;
 static char cur_notif[768];
 static time_t aux_status_time;
 static int cached_bluetooth;
+static int cached_wifi_on;
+static int cached_bt_headphone;
 static int cached_signal;
 
 static void blit(const struct kc_glyph *g, int pen_x, int base_y) {
@@ -186,12 +189,43 @@ static void refresh_aux_status(long now) {
         return;
     aux_status_time = now;
 
-    FILE *p = popen("/system/bin/settings get global bluetooth_on 2>/dev/null", "r");
+    cached_bluetooth = 0;
+    cached_wifi_on = 0;
+    FILE *p = popen("/system/bin/settings list global 2>/dev/null", "r");
     if (p) {
-        if (fgets(line, sizeof(line), p))
-            cached_bluetooth = atoi(line) == 1;
+        while (fgets(line, sizeof(line), p)) {
+            if (strncmp(line, "bluetooth_on=", 13) == 0)
+                cached_bluetooth = atoi(line + 13) == 1;
+            else if (strncmp(line, "wifi_on=", 8) == 0)
+                cached_wifi_on = atoi(line + 8) == 1;
+        }
         pclose(p);
     }
+
+    int bt_headphone = 0;
+    int section = 0;
+    p = popen("/system/bin/dumpsys bluetooth_manager 2>/dev/null | "
+              "/system/bin/grep -E '^Profile: |mConnectionState: |mCurrentState: '",
+              "r");
+    if (p) {
+        while (fgets(line, sizeof(line), p)) {
+            if (strncmp(line, "Profile: A2dpService", 20) == 0) {
+                section = 1;
+            } else if (strncmp(line, "Profile: HeadsetService", 23) == 0) {
+                section = 2;
+            } else if (strncmp(line, "Profile:", 8) == 0) {
+                section = 0;
+            } else if (section == 1 &&
+                       strstr(line, "mConnectionState: CONNECTED")) {
+                bt_headphone = 1;
+            } else if (section == 2 &&
+                       strstr(line, "mCurrentState: Connected")) {
+                bt_headphone = 1;
+            }
+        }
+        pclose(p);
+    }
+    cached_bt_headphone = bt_headphone;
 
     int best = 0;
     p = popen("/system/bin/dumpsys telephony.registry 2>/dev/null | "
@@ -213,6 +247,56 @@ static void refresh_aux_status(long now) {
         pclose(p);
         cached_signal = best;
     }
+}
+
+static int vpn_connected(void) {
+    DIR *d = opendir("/sys/class/net");
+    struct dirent *de;
+    int found = 0;
+
+    if (!d)
+        return 0;
+    while ((de = readdir(d)) != NULL) {
+        const char *n = de->d_name;
+        if (strncmp(n, "tun", 3) != 0 && strncmp(n, "wg", 2) != 0 &&
+            strncmp(n, "ppp", 3) != 0)
+            continue;
+        char path[128], val[32];
+        snprintf(path, sizeof(path), "/sys/class/net/%s/carrier", n);
+        if (read_text_file(path, val, sizeof(val)) == 0 &&
+            strcmp(val, "1") == 0) {
+            found = 1;
+            break;
+        }
+        snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", n);
+        if (read_text_file(path, val, sizeof(val)) == 0 &&
+            (strcmp(val, "up") == 0 || strcmp(val, "unknown") == 0)) {
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static int charger_connected(void) {
+    static const char *paths[] = {
+        "/sys/class/power_supply/mt6370_pmu_charger/online",
+        "/sys/class/power_supply/mtk-master-charger/online",
+        "/sys/class/power_supply/usb/online",
+        "/sys/class/power_supply/ac/online",
+    };
+    char st[32];
+
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        int v = read_int_file(paths[i]);
+        if (v >= 0)
+            return v == 1;
+    }
+    if (read_text_file("/sys/class/power_supply/battery/status", st, sizeof(st)) == 0 &&
+        strcmp(st, "Discharging") != 0 && strcmp(st, "Unknown") != 0)
+        return 1;
+    return 0;
 }
 
 static void set_pixel(int x, int y, int black) {
@@ -267,22 +351,36 @@ static void draw_bt_icon(int x, int y) {
 }
 
 static void draw_headphone_icon(int x, int y) {
-    for (int yy = 0; yy <= 14; yy++) {
-        for (int xx = 0; xx < 24; xx++) {
-            float dx = (xx - 12.0f) / 10.5f;
-            float dy = (yy - 14.0f) / 12.5f;
-            float r = sqrtf(dx * dx + dy * dy);
-            if (r >= 0.80f && r <= 1.0f)
-                set_pixel(x + xx, y + yy, 1);
-        }
-    }
-    fill_rect(x + 1, y + 12, 5, 10, 1);
-    fill_rect(x + 18, y + 12, 5, 10, 1);
+    static const char *hp[] = {
+        ".......########.........",
+        ".....############.......",
+        "....##############......",
+        "...###..........###.....",
+        "..###............###....",
+        "..##..............##....",
+        "..##..............##....",
+        "..##..............##....",
+        "..##..............##....",
+        ".###..............###...",
+        ".###..............###...",
+        ".###..............###...",
+        ".###..............###...",
+        ".###..............###...",
+        ".###..............###...",
+        ".###..............###...",
+        "####..............####..",
+        "####..............####..",
+        "####..............####..",
+        "####..............####..",
+        "####..............####..",
+        "####..............####.."
+    };
+    draw_bitmap(hp, 24, 22, x, y);
 }
 
-static void draw_wifi_icon(int x, int y) {
-    float cx = x + 12.0f;
-    float cy = y + 21.0f;
+static void draw_wifi_icon(int x, int y, int connected) {
+    float cx = 12.0f;
+    float cy = 21.0f;
 
     for (int yy = 0; yy < 22; yy++) {
         for (int xx = 0; xx < 24; xx++) {
@@ -306,6 +404,10 @@ static void draw_wifi_icon(int x, int y) {
                 set_pixel(x + xx, y + yy, 1);
         }
     }
+    if (!connected) {
+        draw_line_thick(x + 2, y + 2, x + 21, y + 21, 2);
+        draw_line_thick(x + 21, y + 2, x + 2, y + 21, 2);
+    }
 }
 
 static void draw_signal_icon(int x, int y, int level) {
@@ -326,57 +428,83 @@ static void draw_signal_icon(int x, int y, int level) {
     }
 }
 
-static void draw_battery_icon(int x, int y, int pct, int charging) {
+static void draw_vpn_icon(int x, int y) {
+    float cx = 7.5f;
+    float cy = 10.5f;
+
+    for (int yy = 0; yy < 22; yy++) {
+        for (int xx = 0; xx < 24; xx++) {
+            float dx = xx + 0.5f - cx;
+            float dy = yy + 0.5f - cy;
+            float r = sqrtf(dx * dx + dy * dy);
+            if (r >= 2.7f && r <= 5.2f)
+                set_pixel(x + xx, y + yy, 1);
+        }
+    }
+    fill_rect(x + 12, y + 8, 11, 4, 1);
+    fill_rect(x + 17, y + 12, 3, 4, 1);
+    fill_rect(x + 21, y + 12, 2, 4, 1);
+}
+
+static void draw_battery_icon(int x, int y, int pct) {
+    fill_rect(x, y + 5, 20, 12, 1);
+    fill_rect(x + 2, y + 7, 16, 8, 0);
+    fill_rect(x + 20, y + 9, 3, 5, 1);
+    if (pct < 0)
+        pct = 0;
+    if (pct > 100)
+        pct = 100;
+    int w = (16 * pct + 50) / 100;
+    if (w > 0)
+        fill_rect(x + 2, y + 7, w, 8, 1);
+}
+
+static void draw_charging_icon(int x, int y) {
     static const char *bolt[] = {
-        "...##..",
-        "..###..",
-        ".###...",
-        "######.",
-        "..###..",
-        ".###...",
-        "##....."
+        "....##..",
+        "...###..",
+        "..###...",
+        ".#####..",
+        "######..",
+        "..###...",
+        ".###....",
+        "##......"
     };
 
     fill_rect(x, y + 5, 20, 12, 1);
     fill_rect(x + 2, y + 7, 16, 8, 0);
     fill_rect(x + 20, y + 9, 3, 5, 1);
-
-    if (charging) {
-        draw_bitmap(bolt, 7, 7, x + 6, y + 7);
-    } else {
-        if (pct < 0)
-            pct = 0;
-        if (pct > 100)
-            pct = 100;
-        int w = (16 * pct + 50) / 100;
-        if (w > 0)
-            fill_rect(x + 2, y + 7, w, 8, 1);
-    }
+    draw_bitmap(bolt, 8, 8, x + 6, y + 7);
 }
 
-static void draw_top_status_row(int bluetooth, int headphone, int wifi,
-                                int signal_level, int charging, int pct) {
-    int kinds[5];
-    int widths[5];
+static void draw_top_status_row(int signal_level, int wifi_state,
+                                int vpn, int headphone, int bluetooth,
+                                int charging, int pct) {
+    int kinds[6];
+    int widths[6];
     int n = 0;
     int x, y = 40;
     const int gap = 16;
 
-    if (bluetooth) {
-        kinds[n] = 0;
-        widths[n++] = 22;
-    }
-    if (headphone) {
+    kinds[n] = 0;
+    widths[n++] = 22;
+    if (wifi_state > 0) {
         kinds[n] = 1;
         widths[n++] = 24;
     }
-    if (wifi) {
+    if (vpn) {
         kinds[n] = 2;
         widths[n++] = 24;
     }
-    kinds[n] = 3;
-    widths[n++] = 22;
-    kinds[n] = 4;
+    if (headphone) {
+        kinds[n] = 3;
+        widths[n++] = 24;
+    }
+    if (bluetooth) {
+        kinds[n] = 4;
+        widths[n++] = 22;
+    }
+    kinds[n] = 5;
     widths[n++] = 24;
 
     int total = gap * (n - 1);
@@ -387,19 +515,25 @@ static void draw_top_status_row(int bluetooth, int headphone, int wifi,
     for (int i = 0; i < n; i++) {
         switch (kinds[i]) {
         case 0:
-            draw_bt_icon(x, y);
-            break;
-        case 1:
-            draw_headphone_icon(x, y);
-            break;
-        case 2:
-            draw_wifi_icon(x, y);
-            break;
-        case 3:
             draw_signal_icon(x, y, signal_level);
             break;
+        case 1:
+            draw_wifi_icon(x, y, wifi_state == 2);
+            break;
+        case 2:
+            draw_vpn_icon(x, y);
+            break;
+        case 3:
+            draw_headphone_icon(x, y);
+            break;
         case 4:
-            draw_battery_icon(x, y, pct, charging);
+            draw_bt_icon(x, y);
+            break;
+        case 5:
+            if (charging)
+                draw_charging_icon(x, y);
+            else
+                draw_battery_icon(x, y, pct);
             break;
         }
         x += widths[i] + gap;
@@ -1271,19 +1405,20 @@ static void render(long now) {
     snprintf(cur_status, sizeof(cur_status), "%s", status);
 
     refresh_aux_status(now);
-    int headphone = 0, wifi = 0, charging = 0;
+    int headphone = 0, wifi_state = 0, charging = 0;
     char st[32];
     int acc = read_int_file("/sys/bus/platform/drivers/pmic-codec-accdet/state");
-    if (acc == 1 || acc == 2)
+    if ((acc > 0 && acc <= 4) || cached_bt_headphone)
         headphone = 1;
-    if (read_text_file("/sys/class/net/wlan0/operstate", st, sizeof(st)) == 0 &&
-        strcmp(st, "up") == 0)
-        wifi = 1;
-    if (read_text_file("/sys/class/power_supply/battery/status", st, sizeof(st)) == 0 &&
-        (strstr(st, "Charging") || strstr(st, "Full")))
-        charging = 1;
-    draw_top_status_row(cached_bluetooth, headphone, wifi, cached_signal,
-                        charging, last_battery);
+    int wlan_up = read_text_file("/sys/class/net/wlan0/operstate", st, sizeof(st)) == 0 &&
+                  strcmp(st, "up") == 0;
+    if (wlan_up)
+        wifi_state = 2;
+    else if (cached_wifi_on)
+        wifi_state = 1;
+    charging = charger_connected();
+    draw_top_status_row(cached_signal, wifi_state, vpn_connected(), headphone,
+                        cached_bluetooth, charging, last_battery);
 
     draw_line(date, 321, 0, 0);
     draw_line(status, 379, 0, 0);

@@ -160,8 +160,8 @@ unmount_ours() { # $1=target file
   target="$1"
   i=0
   while [ $i -lt 8 ]; do
-    if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $target " | $BB grep -q "/adb/nfc_cards/"; then
-      /system/bin/umount -l "$target" >/dev/null 2>&1 || break
+    if /system/bin/cat /proc/1/mountinfo | $BB grep -F " $target " | $BB grep -q "/adb/nfc_cards/"; then
+      /system/bin/nsenter -t 1 -m -- /system/bin/umount -l "$target" >/dev/null 2>&1 || break
       i=$((i+1))
     else
       break
@@ -276,6 +276,27 @@ cmd_use() {
   echo "active profile: $name (UID=$P_UID ATQA=$P_ATQA SAK=$P_SAK)"
 }
 
+check_nfc_app() { # verify running com.android.nfc sees active config + lib
+  name=$($BB cat "$ACTIVE_NAME" 2>/dev/null)
+  [ -n "$name" ] || name=default
+  [ "$name" != "default" ] || return 0
+  f="$PROFILES/$name.conf"
+  [ -f "$f" ] || return 1
+  load_profile "$f"
+  pid=$($BB pidof com.android.nfc 2>/dev/null)
+  [ -n "$pid" ] || return 1
+  [ -s "$ACTIVE_BIN" ] || return 1
+  $BB cmp -s "/proc/$pid/root/vendor/etc/libnfc-nxp.conf" "$ACTIVE_BIN" || return 1
+  if [ "$P_SAK" = "28" ]; then
+    exp="$PATCHED28"
+  else
+    exp="$STOCKLIB"
+  fi
+  [ -s "$exp" ] || return 1
+  $BB cmp -s "/proc/$pid/root/system/lib64/libnfc-nci.so" "$exp" || return 1
+  return 0
+}
+
 cmd_boot() {
   ensure_root
   $BB mkdir -p "$BASE" 2>/dev/null
@@ -301,23 +322,39 @@ cmd_boot() {
     return 0
   fi
   load_profile "$PROFILES/$active.conf"
-  already=0
-  if [ -s "$ACTIVE_BIN" ] && /system/bin/nsenter -t 1 -m -- /system/bin/cat "$VENDOR" 2>/dev/null | $BB cmp -s - "$ACTIVE_BIN"; then
-    if [ "$P_SAK" = "28" ]; then
-      if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $SYSLIB " | $BB grep -q "/adb/nfc_cards/libnfc-nci.28.so"; then
-        already=1
+  attempt=1
+  while [ $attempt -le 3 ]; do
+    already=0
+    if [ -s "$ACTIVE_BIN" ] && /system/bin/nsenter -t 1 -m -- /system/bin/cat "$VENDOR" 2>/dev/null | $BB cmp -s - "$ACTIVE_BIN"; then
+      if [ "$P_SAK" = "28" ]; then
+        libname="libnfc-nci.28.so"
+      else
+        libname="original_libnfc-nci.so"
       fi
-    else
-      if /system/bin/cat /proc/self/mountinfo | $BB grep -F " $SYSLIB " | $BB grep -q "/adb/nfc_cards/original_libnfc-nci.so"; then
+      if /system/bin/cat /proc/1/mountinfo | $BB grep -F " $SYSLIB " | $BB grep -q "/adb/nfc_cards/$libname"; then
         already=1
       fi
     fi
-  fi
-  if [ "$already" = "1" ]; then
-    echo "boot profile: $active (already active)"
-    return 0
-  fi
-  cmd_use "$active"
+    if [ "$already" = "1" ] && check_nfc_app; then
+      echo "boot profile: $active (verified already active)"
+      return 0
+    fi
+    echo "boot attempt $attempt: apply $active (already=$already)"
+    if cmd_use "$active"; then
+      $BB sleep 2
+      if check_nfc_app; then
+        echo "boot profile: $active (verified attempt $attempt)"
+        return 0
+      fi
+      echo "boot profile: $active verification failed (attempt $attempt)"
+    else
+      echo "boot profile: $active activation failed (attempt $attempt)"
+    fi
+    $BB sleep 3
+    attempt=$((attempt+1))
+  done
+  echo "boot profile: $active verification failed after retries"
+  return 1
 }
 
 cmd_status() {
