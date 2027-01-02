@@ -1,9 +1,0 @@
-.gradle/
-build/
-local.properties
-.idea/
-*.iml
-.signing/
-.kotlin/
-.obj/
-.bin/

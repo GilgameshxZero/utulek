@@ -94,6 +94,10 @@ One anatomy, one component:
 ## 7. Settings rows and forms
 
 * Section header as defined above.
+* Settings items do not all need a subtitle. Prefer a single label, or a
+  title plus value (like maildirt settings), over descriptive secondary lines.
+* No instructional prose in settings pages (for example, "Move the side
+  switch down to ..."). Keep labels and current values only.
 * Value row: 16 sp title left, 13 sp italic value right, 4 dp vertical
   padding; tap opens the editor. No Edit item in the kebab.
 * Form field:
